@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFileSync, statSync } from 'node:fs';
 import test from 'node:test';
 import { isAudioFile, Jukebox, publicTracks, trackInfo, type Deck, type Scene, type Track } from './music.ts';
 
@@ -256,4 +257,37 @@ test('a configured public catalogue resolves licensed files next to its manifest
     ['Sonic Blaster', 'https://audio.example.net/catalogue/F-777%20-%20Sonic%20Blaster.ogg', undefined],
   ]);
   assert.deepEqual(publicTracks({ 'flamewall.mp3': {} }, new URL('file:///tmp/tracks.json')), []);
+});
+
+test('the bundled boss cue is reserved by default and yields to a usable imported film cue', () => {
+  const { box, main, boss, run } = setup(['flamewall']);
+  const [bundled] = publicTracks({ 'boss-battle.mp3': { title: 'Boss Battle', artist: 'Pro Sensory', encounter: true } },
+    new URL('https://workflowdefender.vercel.app/soundtrack/tracks.json'));
+  box.add(bundled);
+  assert.equal(box.encounterTrack(), bundled);
+  assert.deepEqual(box.playlist().map((t) => t.id), ['flamewall']);
+  run(2);
+  run(3, { boss: 12 });
+  assert.equal(boss.url, bundled.url);
+  assert.ok(main.paused && !boss.paused);
+  const film = track('why-so-serious');
+  box.add(film);
+  assert.equal(box.encounterTrack(), film);
+  film.broken = true;
+  assert.equal(box.encounterTrack(), bundled);
+  box.encounter = '';
+  assert.equal(box.encounterTrack(), undefined);
+});
+
+
+test('the public CC0 catalogue ships measured files and exactly one default encounter cue', () => {
+  const folder = new URL('../public/soundtrack/', import.meta.url);
+  const manifest: unknown = JSON.parse(readFileSync(new URL('tracks.json', folder), 'utf8'));
+  const tracks = publicTracks(manifest, new URL('https://workflowdefender.vercel.app/soundtrack/tracks.json'));
+  assert.ok(tracks.length >= 2);
+  assert.equal(tracks.filter((track) => track.encounterDefault).length, 1);
+  for (const track of tracks) {
+    assert.ok(statSync(new URL(encodeURIComponent(`${track.name}.mp3`), folder)).size > 0, track.name);
+    assert.ok(Number.isFinite(track.gainDb), track.name);
+  }
 });

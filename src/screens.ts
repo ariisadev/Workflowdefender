@@ -332,7 +332,34 @@ export function drawMenu(g: Ctx, t: number, calm: boolean, items: Item[], select
   return buttons;
 }
 
-/** Settings, controls, credits, seed entry and pause: a title, some lines, then the rows. */
+export function drawCredits(g: Ctx, t: number, calm: boolean, items: Item[], selected: number): Button[] {
+  const { width: W, height: H } = g.canvas;
+  const c = W / 2, y = Math.round((H - 270) / 2), hue = t * (calm ? 8 : 40);
+  backdrop(g, t, calm, hue);
+  text(g, 'CREDITS', c, y + 15, 3, 'rainbow', 'center', hue + 100);
+  text(g, 'A fan-made take on the original', c, y + 46, 1, '#fff', 'center');
+  text(g, 'Workflow Defender satire.', c, y + 58, 1, '#fff', 'center');
+
+  const w = Math.min(390, W - 24), x = Math.round(c - w / 2);
+  neonBox(g, x, y + 76, w, 62, 'rainbow', hue, '#100821');
+  text(g, 'Ari', x + 10, y + 83, 2, 'rainbow', 'left', hue);
+  text(g, 'Discord: arillc', x + w - 10, y + 87, 1, '#c9bfe8', 'right');
+  text(g, 'Game development and gameplay design', x + 10, y + 103, 1, '#fff');
+  text(g, 'Additional ideas and sprite editing', x + 10, y + 114, 1, '#fff');
+  text(g, 'Public release', x + 10, y + 125, 1, '#fff');
+
+  neonBox(g, x, y + 145, w, 50, 'rainbow', hue + 125, '#100821');
+  text(g, 'Kedr.bit', x + 10, y + 152, 2, 'rainbow', 'left', hue + 125);
+  text(g, 'Original subagent artwork', x + 10, y + 172, 1, '#fff');
+  text(g, 'Original game inspiration and creative ideas', x + 10, y + 183, 1, '#fff');
+
+  text(g, 'SOUNDTRACK (CC0)', c, y + 202, 1, '#ffe14d', 'center');
+  text(g, 'bertsz / Centurion_of_war', c, y + 214, 1, '#c9bfe8', 'center');
+  text(g, 'cynicmusic / Fupi / nene', c, y + 226, 1, '#c9bfe8', 'center');
+  return drawItems(g, items, selected, y + 242, hue);
+}
+
+/** Settings, controls, seed entry and pause: a title, some lines, then the rows. */
 export function drawPage(g: Ctx, t: number, calm: boolean, title: string, lines: string[], items: Item[], selected: number, over: boolean): Button[] {
   const W = g.canvas.width, c = W / 2, y = Math.round((g.canvas.height - 270) / 2), hue = t * (calm ? 8 : 40);
   if (over) overlay(g, 0.8);

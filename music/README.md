@@ -29,12 +29,12 @@ See [soundtrack sources](../docs/soundtrack-sources.md) for version links. Use t
 
 **Music → Jonkler** assigns his encounter track, and **Jonkler Starts At** sets its start and loop point. The gameplay song resumes from its previous position after the fight. If no encounter track is available, the game plays a sound effect and continues the gameplay song.
 
-Local audio and `tracks.json` are Git-ignored. Production builds contain neither.
+Audio and metadata under `music/` are Git-ignored and stay outside production builds.
 
 ## Public soundtrack
 
-To make licensed tracks available to every player, host the audio and its `tracks.json` in the same folder on HTTPS storage you control. The keys in the manifest must be plain filenames. Include an empty object for any track without overrides.
+The default public catalogue is the CC0 playlist in `public/soundtrack/`. Its track credits and source links are in the [README](../README.md). To replace that catalogue, host licensed audio and its `tracks.json` in the same folder on HTTPS storage you control. Use plain filenames as keys and an empty object for any track without overrides.
 
-Set `VITE_SOUNDTRACK_MANIFEST_URL` to that manifest's HTTPS URL in the Vercel project, then redeploy. The storage must allow cross-origin requests for both the manifest and the audio from the game origin. Browsers load playback directly from that storage. Leave the variable unset for an import-only public build.
+Set `VITE_SOUNDTRACK_MANIFEST_URL` to that manifest's HTTPS URL in the Vercel project, then redeploy. The storage must allow cross-origin requests for both the manifest and the audio from the game origin. Browsers load playback directly from that storage. Leave the variable unset to use the bundled CC0 catalogue. An entry with `"encounter": true` supplies the default boss track when the original cue is unavailable. Players can still choose another track or turn boss music off.
 
 Only list files you have permission to publish. The original film-score cue is a separate track from the GavinZBeats remix. Keep it as a local import unless you have permission to publish that cue too.

@@ -1,0 +1,28 @@
+{
+  "drum-and-bass.mp3": {
+    "title": "Drum and Bass",
+    "artist": "bertsz",
+    "gainDb": -5.96
+  },
+  "pushing-yourself.mp3": {
+    "title": "Pushing Yourself [Complete]",
+    "artist": "Centurion_of_war",
+    "gainDb": -3.09
+  },
+  "hyperflight-racing.mp3": {
+    "title": "Hyperflight Racing",
+    "artist": "cynicmusic",
+    "gainDb": -3.35
+  },
+  "technomania101.mp3": {
+    "title": "Technomania101",
+    "artist": "Fupi",
+    "gainDb": -0.65
+  },
+  "boss-battle.mp3": {
+    "title": "Boss Battle #3 V3",
+    "artist": "nene",
+    "encounter": true,
+    "gainDb": 0.13
+  }
+}

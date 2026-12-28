@@ -1,9 +1,6 @@
 # Game-reusable high-energy tracks (metadata only)
 
-Research for the Overclocked update. **No audio was fetched or downloaded.** Every entry below is
-metadata read from the official source page (or, where noted, a search summary that could not be
-confirmed on the page). Before a track goes into the game, open its source page, confirm the license
-shown there, and download it yourself into a local folder.
+Research from the Overclocked update. The [README soundtrack table](../README.md#soundtrack) lists the separate CC0 playlist actually bundled in the game. Entries below are candidates from the original metadata review.
 
 Status key: **verified** = source page read directly; **search-only** = license/metadata from a search
 summary, check the page before use; **conflict** = sources disagree on the license.
@@ -34,6 +31,6 @@ into the repo, the build, or shared. Names come from `src/music.ts` (`KNOWN`).
 |---|---|---|
 | `freedom-dive.mp3` | xi, "FREEDOM DiVE" | Gameplay reference. Copyrighted |
 | `why-so-serious.mp3` | Hans Zimmer & James Newton Howard, "Why So Serious?" | Jonkler encounter reference. Copyrighted |
-| `why-so-serious-phonk.mp3` | "UNKNOWN ARTIST", "Why So Serious? - Phonk Remix" | Copyright and origin unknown. Treat as protected |
+| `why-so-serious-phonk.mp3` | GavinZBeats, "Jonkler: Why So Serious (Aggressive Joker Phonk Remix)" | Redistribution permission was not verified. Local import only. |
 
 Audio in `music/` remains Git-ignored and excluded from production builds.

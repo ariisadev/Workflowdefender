@@ -7,7 +7,7 @@ import { activatePower, newGame, update } from './game.ts';
 import { normalizeSeed, randomSeed } from './map.ts';
 import { GAME_VERSION, MODE_ORDER, MODES } from './config.ts';
 import { present, renderWorld, resizeRenderer } from './render.ts';
-import { drawDeath, drawHud, drawMenu, drawPage, TOUCH_ACTIONS, TOUCH_BUTTON, USE_BUTTON, type Button, type Item } from './screens.ts';
+import { drawCredits, drawDeath, drawHud, drawMenu, drawPage, TOUCH_ACTIONS, TOUCH_BUTTON, USE_BUTTON, type Button, type Item } from './screens.ts';
 import { drawKnives, knifeItems, openKnives } from './knifeScreen.ts';
 import { loadSprites } from './sprites.ts';
 import { resizeHires } from './hires.ts';
@@ -242,7 +242,7 @@ function items(): Item[] {
   ];
 }
 
-const PAGES: Record<Exclude<Page, 'main' | 'knives' | 'music'>, () => [string, string[]]> = {
+const PAGES: Record<Exclude<Page, 'main' | 'knives' | 'music' | 'credits'>, () => [string, string[]]> = {
   speedrun: () => ['SPEEDRUN', [CHALLENGES[category].blurb, `SEED ${courseSeed()} / ${MODES[settings.mode].label}`, 'F2 quick restart']],
   records: () => ['RECORDS', Object.values(records).reverse().slice(recordPage * 4, recordPage * 4 + 4).flatMap(({ route, best: pb, attempts, failures }) => [
     `${route.category.toUpperCase()} / ${route.mode.toUpperCase()} / V${route.version}`,
@@ -255,11 +255,6 @@ const PAGES: Record<Exclude<Page, 'main' | 'knives' | 'music'>, () => [string, s
     '1 primary 2 pistol 3 knife 4 MG • Q/WHEEL', '1-3 answer prompts while one is open', 'ESC or P pause • M mute',
     'HOP: tap SPACE as u land, strafe and turn', 'SLIDE under high shots, JUMP low ones', '',
     'touch: left - move, right - look + fire', 'second finger - jump, tap top - pause',
-  ]],
-  credits: () => ['CREDITS', [
-    'CONTEXT COMPACTOR IDEA: KEDR',
-    'a game about u vs ur own subagents', '', 'renderer, menus, noise: opus', 'violence: sonnet', 'whining: haiku and user-chan',
-    'maps and hopping: gpt', '', 'music (bring ur own file):', 'xi - FREEDOM DiVE', '', 'no subagents were asked for permission',
   ]],
 };
 
@@ -500,6 +495,7 @@ function tick(now: number): void {
   if (state && mode === 'play') buttons = drawHud(g, state, touchedAt > -Infinity || matchMedia('(pointer: coarse)').matches);
   else if (page === 'knives') buttons = drawKnives(g, t, calm, selected);
   else if (page === 'music') buttons = drawMusic(g, t, calm, items(), selected, state !== null);
+  else if (page === 'credits') buttons = drawCredits(g, t, calm, items(), selected);
   else if (page !== 'main') {
     const [title, lines] = PAGES[page]();
     buttons = drawPage(g, t, calm, title, lines, items(), selected, state !== null);

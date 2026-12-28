@@ -9,6 +9,7 @@ export interface Track {
   gainDb?: number;
   broken?: boolean;
   imported?: boolean;
+  encounterDefault?: boolean;
 }
 
 /** One audio element. `muffle` is the lowpass cutoff used by the pause and death screens. */
@@ -65,7 +66,7 @@ const plain = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').replace(
 
 const normalized = (s: string) => plain(s.replace(/['’]/g, '')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
 
-export interface TrackMetadata { title?: unknown; artist?: unknown; gainDb?: unknown; }
+export interface TrackMetadata { title?: unknown; artist?: unknown; gainDb?: unknown; encounter?: unknown; }
 export function trackInfo(file: string, meta: TrackMetadata = {}): Pick<Track, 'name' | 'title' | 'artist' | 'gainDb'> {
   const name = file.replace(/\.[^.]*$/, '');
   const [, byArtist, byTitle] = /^(.+?) - (.+)$/.exec(name) ?? [];
@@ -87,7 +88,8 @@ export function publicTracks(manifest: unknown, manifestUrl: URL): Track[] {
   return Object.entries(manifest).flatMap(([file, metadata]) => {
     if (!isAudioFile(file) || /[\\/\u0000-\u001f]/.test(file)) return [];
     const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as TrackMetadata : {};
-    return [{ id: `public:${file}`, url: new URL(encodeURIComponent(file), folder).href, ...trackInfo(file, meta) }];
+    return [{ id: `public:${file}`, url: new URL(encodeURIComponent(file), folder).href,
+      ...trackInfo(file, meta), ...(meta.encounter === true ? { encounterDefault: true } : {}) }];
   });
 }
 
@@ -111,7 +113,7 @@ export class Jukebox {
   ready = false;
   current = '';
   order: Order = 'loop';
-  /** Jonkler track id. undefined: why-so-serious if present. '': none. */
+  /** Jonkler track id. undefined: prefer the film cue when present, then the bundled boss track. '': none. */
   encounter: string | undefined;
   /** Seconds into the encounter track where it starts and loops back to. */
   start = 0;
@@ -142,7 +144,9 @@ export class Jukebox {
 
   encounterTrack(): Track | undefined {
     if (this.encounter === '') return undefined;
-    return this.track(this.encounter ?? '') ?? this.tracks.find((t) => t.name.toLowerCase() === 'why-so-serious');
+    return this.track(this.encounter ?? '')
+      ?? this.tracks.find((t) => t.name.toLowerCase() === 'why-so-serious' && !t.broken)
+      ?? this.tracks.find((t) => t.encounterDefault && !t.broken);
   }
 
   /** What ordinary gameplay may play: everything that works except the encounter track. */
@@ -226,8 +230,11 @@ export class Jukebox {
 
     const playingNow = this.track(this.current);
     if (main.failed && playingNow && main.url === playingNow.url) playingNow.broken = true;
-    const reserved = this.encounterTrack();
-    if (boss.failed && reserved && boss.url === reserved.url) reserved.broken = true;
+    let reserved = this.encounterTrack();
+    if (boss.failed && reserved && boss.url === reserved.url) {
+      reserved.broken = true;
+      reserved = this.encounterTrack();
+    }
 
     if (this.ready) {
       const t = this.track(this.current);

@@ -129,8 +129,7 @@ async function discover(): Promise<Track[]> {
 }
 
 async function discoverPublic(): Promise<Track[]> {
-  const configured: string | undefined = import.meta.env.VITE_SOUNDTRACK_MANIFEST_URL;
-  if (!configured) return [];
+  const configured = import.meta.env.VITE_SOUNDTRACK_MANIFEST_URL || `${import.meta.env.BASE_URL}soundtrack/tracks.json`;
   try {
     const url = new URL(configured, location.href);
     if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return [];
