@@ -7,6 +7,7 @@ import { present, renderWorld, resizeRenderer } from './render.ts';
 import { drawDeath, drawHud, drawMenu, drawPage, TOUCH_ACTIONS, TOUCH_BUTTON, USE_BUTTON, type Button, type Item } from './screens.ts';
 import { drawKnives, knifeItems, openKnives } from './knifeScreen.ts';
 import { loadSprites } from './sprites.ts';
+import { resizeHires } from './hires.ts';
 import { play, playEffect, setVolumes, unlockAudio } from './audio.ts';
 import { initMusic, jukebox, updateMusic } from './musicPlayer.ts';
 import { drawMusic, musicItems, openMusic } from './musicMenu.ts';
@@ -53,7 +54,12 @@ function resize(): void {
   // 270 lines tall on landscape, at least 360 columns wide on portrait.
   const W = Math.min(1080, Math.max(360, Math.round(270 * aspect)));
   const H = Math.round(W / aspect);
-  for (const c of [screen, buffer]) { c.width = W; c.height = H; }
+  buffer.width = W;
+  buffer.height = H;
+  // Match the display, up to 4x (1080 lines), for the smooth art; everything else stays 1x underneath.
+  const sharp = resizeHires(W, H, Math.max(1, Math.min(4, (innerHeight * devicePixelRatio) / H)));
+  screen.width = sharp.width;
+  screen.height = sharp.height;
   g.imageSmoothingEnabled = out.imageSmoothingEnabled = false;
   resizeRenderer(W, H);
 }
@@ -290,7 +296,7 @@ addEventListener('wheel', (e) => {
 });
 
 const hit = (e: PointerEvent) => {
-  const x = (e.clientX / innerWidth) * screen.width, y = (e.clientY / innerHeight) * screen.height;
+  const x = (e.clientX / innerWidth) * buffer.width, y = (e.clientY / innerHeight) * buffer.height;
   return buttons.find((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h);
 };
 
@@ -301,7 +307,7 @@ screen.addEventListener('pointerdown', (e) => {
   if (mode !== 'play') {
     const b = e.button === 0 ? hit(e) : undefined;
     // Clicking the left arrow of a "< value >" row steps backwards.
-    if (b) activate(b.id, (e.clientX / innerWidth) * screen.width < b.x + b.w * 0.4 ? -1 : 1);
+    if (b) activate(b.id, (e.clientX / innerWidth) * buffer.width < b.x + b.w * 0.4 ? -1 : 1);
     return;
   }
   if (!touch) {
@@ -421,7 +427,7 @@ function tick(now: number): void {
     const top = best[settings.mode];
     buttons = drawMenu(g, t, calm, items(), selected, [MODES[settings.mode].blurb, top ? `BEST ${top}` : 'PURGE SUBAGENTS TO BOOST YOUR SPEED!']);
   }
-  present(out, buffer, calm);
+  present(out, g, calm);
 }
 
 resize();

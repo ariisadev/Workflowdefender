@@ -6,6 +6,7 @@ import { FAKE_LABEL } from './jonkler.ts';
 import { castRay } from './map.ts';
 import { isCustom, sprite, type SpriteName } from './sprites.ts';
 import { ENEMIES, HYPER_SPEED, KNIFE, WALL_HEIGHT } from './config.ts';
+import { flatten, hires } from './hires.ts';
 import { hsl, makeCanvas, neonBox, rainbow, text, textWidth } from './text.ts';
 
 type Ctx = CanvasRenderingContext2D;
@@ -75,6 +76,19 @@ export function resizeRenderer(w: number, h: number): void {
 const env = { last: 0, phase: 0, fast: 0, combo: 0, slide: 0 };
 
 const frac = (v: number) => v - Math.floor(v);
+
+/** Built-in pixel art, enlarged hard-edged first so smooth scaling keeps its blocks crisp instead of blurring them. */
+const crisped = new WeakMap<HTMLCanvasElement | HTMLImageElement, HTMLCanvasElement>();
+function crisp(img: HTMLCanvasElement | HTMLImageElement): HTMLCanvasElement | HTMLImageElement {
+  if (img.width >= 128) return img;
+  let big = crisped.get(img);
+  if (!big) {
+    const [c, g] = makeCanvas(img.width * 8, img.height * 8);
+    g.drawImage(img, 0, 0, c.width, c.height);
+    crisped.set(img, (big = c));
+  }
+  return big;
+}
 
 const INTRO_TIME = 4;
 const arrived = new WeakMap<Enemy, number>();
@@ -218,7 +232,7 @@ export function renderWorld(g: Ctx, s: GameState): void {
     depth > 0.1 && sx >= 0 && sx < W && zbuf[sx | 0] > depth;
 
   const drawBillboard = (
-    img: HTMLCanvasElement | HTMLImageElement, sx: number, depth: number, z: number, height: number, stretch = 1,
+    out: Ctx, img: HTMLCanvasElement | HTMLImageElement, sx: number, depth: number, z: number, height: number, stretch = 1,
   ) => {
     const h = (height * focal) / depth, w = (h * img.width * stretch) / img.height;
     const left = sx - w / 2, top = screenY(z + height, depth);
@@ -230,8 +244,22 @@ export function renderWorld(g: Ctx, s: GameState): void {
       while (x < end && zbuf[x] > depth) x++;
       const a = Math.max(from, left), b = Math.min(x, left + w);
       if (b > a) {
-        g.drawImage(img, ((a - left) / w) * img.width, 0, ((b - a) / w) * img.width, img.height, a, top, b - a, h);
+        out.drawImage(img, ((a - left) / w) * img.width, 0, ((b - a) / w) * img.width, img.height, a, top, b - a, h);
       }
+    }
+  };
+
+  /** Subagents go on the sharp layer; only the part of the low-res one under them has to move below. */
+  const drawActor = (
+    img: HTMLCanvasElement | HTMLImageElement, sx: number, depth: number, z: number, height: number, stretch = 1, lit = false,
+  ) => {
+    const h = (height * focal) / depth, w = (h * img.width * stretch) / img.height;
+    const out = hires(g, sx - w / 2 - 1, screenY(z + height, depth) - 1, w + 2, h + 2);
+    drawBillboard(out, img, sx, depth, z, height, stretch);
+    if (lit) {
+      out.globalCompositeOperation = 'lighter';
+      drawBillboard(out, img, sx, depth, z, height, stretch);
+      out.globalCompositeOperation = 'source-over';
     }
   };
 
@@ -246,14 +274,9 @@ export function renderWorld(g: Ctx, s: GameState): void {
     const hop = e.z + (calm || e.windup > 0 || e.stunned > 0 ? 0 : Math.abs(Math.sin(s.time * 7 + e.id)) * 0.04);
     const asking = s.approval?.enemyId === e.id;
     things.push({ depth, draw: () => {
-      const img = sprite(e.enraged ? `${e.kind}-enraged` : e.hurt > 0 || e.windup > 0 || depth < 1.6 ? `${e.kind}-close` : e.kind);
+      const img = crisp(sprite(e.enraged ? `${e.kind}-enraged` : e.hurt > 0 || e.windup > 0 || depth < 1.6 ? `${e.kind}-close` : e.kind));
       const tall = e.windup > 0 ? height * 0.9 : height;
-      drawBillboard(img, sx + tremble, depth, hop, tall);
-      if (e.hurt > 0) {
-        g.globalCompositeOperation = 'lighter';
-        drawBillboard(img, sx + tremble, depth, hop, tall);
-        g.globalCompositeOperation = 'source-over';
-      }
+      drawActor(img, sx + tremble, depth, hop, tall, 1, e.hurt > 0);
       if (!visible(sx, depth)) return;
       // A shot wind-up says how to dodge it: the high one flies over a slide.
       const dodge = e.aim === 'high' ? 'SLIDE!' : e.aim === 'low' ? 'JUMP!' : '!';
@@ -279,12 +302,12 @@ export function renderWorld(g: Ctx, s: GameState): void {
         g.fillRect(sx - w / 2, screenY(WALL_HEIGHT, depth), w, (WALL_HEIGHT * focal) / depth);
         g.globalAlpha = 1;
       }
-      drawBillboard(sprite(`pickup-${k.kind}` as SpriteName), sx, depth, z, size);
+      drawBillboard(g, sprite(`pickup-${k.kind}` as SpriteName), sx, depth, z, size);
     } });
   }
   for (const q of s.shots) {
     const { depth, sx } = project(q.x, q.y);
-    if (depth > 0.15) things.push({ depth, draw: () => drawBillboard(sprite('shot'), sx, depth, q.z - 0.1, 0.2) });
+    if (depth > 0.15) things.push({ depth, draw: () => drawBillboard(g, sprite('shot'), sx, depth, q.z - 0.1, 0.2) });
   }
   for (const r of s.rings) {
     const { depth, sx } = project(r.x, r.y);
@@ -325,7 +348,7 @@ export function renderWorld(g: Ctx, s: GameState): void {
     W, H, x: p.x, y: p.y, cos, sin, plane, focal, horizon, eye, zbuf, calm,
     paper: (kind, x, y, z, height, stretch) => {
       const { sx, depth } = project(x, y);
-      if (depth > 0.1) drawBillboard(sprite(kind), sx, depth, z, height, stretch);
+      if (depth > 0.1) drawActor(crisp(sprite(kind)), sx, depth, z, height, stretch);
     },
   }, s.hazards));
   things.sort((a, b) => b.depth - a.depth);
@@ -360,7 +383,7 @@ export function renderWorld(g: Ctx, s: GameState): void {
     g.strokeRect(3, 3, W - 6, H - 6);
     g.globalAlpha = 1;
   }
-  if (s.weapon === 'knife') knife(g, s, W, H);
+  if (s.weapon === 'knife') knife(hires(g), s, W, H);
   else weapon(g, s, s.weapon, W, H);
   if (s.pain > 0) {
     const v = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.6);
@@ -456,8 +479,9 @@ function weapon(g: Ctx, s: GameState, kind: WeaponKind, W: number, H: number): v
 let red: [HTMLCanvasElement, Ctx], cyan: [HTMLCanvasElement, Ctx], glow: [HTMLCanvasElement, Ctx];
 
 /** Copies the finished frame to the visible canvas with glow and a 1px red/cyan split. */
-export function present(out: Ctx, src: HTMLCanvasElement, calm: boolean): void {
-  const W = src.width, H = src.height;
+export function present(out: Ctx, low: Ctx, calm: boolean): void {
+  const src = flatten(low);
+  const W = src.width, H = src.height, split = W / low.canvas.width;
   out.globalCompositeOperation = 'copy';
   if (calm) out.drawImage(src, 0, 0);
   else {
@@ -474,12 +498,12 @@ export function present(out: Ctx, src: HTMLCanvasElement, calm: boolean): void {
     }
     out.drawImage(cyan[0], 0, 0);
     out.globalCompositeOperation = 'lighter';
-    out.drawImage(red[0], -1, 0);
+    out.drawImage(red[0], -split, 0);
     out.globalCompositeOperation = 'source-over';
     out.globalAlpha = 0.6; // keep the fringe subtle and small text readable
     out.drawImage(src, 0, 0);
   }
-  const gw = W >> 3, gh = H >> 3;
+  const gw = low.canvas.width >> 3, gh = low.canvas.height >> 3;
   if (!glow || glow[0].width !== gw || glow[0].height !== gh) glow = makeCanvas(gw, gh);
   glow[1].globalCompositeOperation = 'copy';
   glow[1].imageSmoothingEnabled = true;

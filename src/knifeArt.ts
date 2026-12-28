@@ -1,4 +1,4 @@
-// Procedural knives, drawn at low resolution so they stay chunky. Drop-in art replaces them, see sprites/README.md.
+// Procedural knives in 64-unit coordinates, rendered at 4x. Drop-in art replaces them, see sprites/README.md.
 import { knifePose, type KnifeAnim, type KnifeModel, type KnifeSkin, type Loadout } from './knives.ts';
 import { isCustom, sprite } from './sprites.ts';
 import { hsl, makeCanvas } from './text.ts';
@@ -7,55 +7,90 @@ type Ctx = CanvasRenderingContext2D;
 type Points = [number, number][];
 
 const SIZE = 64; // knives point left, grip to the right of the centre
+const DETAIL = 4; // canvas pixels per unit
 
-interface Shape { blade: Points; handle: Points; ring?: [number, number]; guard?: Points; }
+/** SVG path data. `edge` is the sharpened side of the blade, `grind` the line where its bevel starts. */
+interface Shape {
+  blade: string; edge: string; grind: string; handle: string; guard?: string;
+  /** Where a folding blade turns. */
+  pivot: number;
+  ring?: [number, number];
+  /** Cut through the metal. */
+  holes?: string;
+  /** Dark recesses: fullers, liners, grip grooves. */
+  grooves?: string;
+  pins: [number, number][];
+}
 
 const SHAPES: Record<KnifeModel, Shape> = {
-  default: {
-    blade: [[2, 34], [10, 27], [36, 26], [36, 37], [14, 38]],
-    guard: [[36, 23], [40, 23], [40, 40], [36, 40]],
-    handle: [[40, 27], [60, 28], [61, 36], [40, 37]],
+  default: { // tanto-pointed field knife
+    blade: 'M3 36 L11 27.5 Q13 26 16 26 L37 26 L37 37.5 L13 38 Z',
+    edge: 'M3 36 L13 38 L37 37.5', grind: 'M37 34 L13.5 34.5 L7 31.5',
+    grooves: 'M18 29 L34 29', guard: 'M36 22.5 Q38 21.5 40 22.5 L40.5 41.5 Q38 42.5 36 41.5 Z',
+    handle: 'M40 27 Q45 29 50 27.5 Q55 26 61 27.5 Q63 32 61 37 Q55 39 50 37 Q45 35.5 40 37.5 Z',
+    pivot: 37, pins: [[44, 32], [57, 32]],
   },
   butterfly: {
-    blade: [[2, 30], [20, 26], [34, 28], [34, 35], [16, 36]],
-    handle: [[34, 28], [62, 26], [63, 31], [34, 32]], // the second handle swings open, see draw
+    blade: 'M2 30 Q9 26.5 19 27 L35 28 L35 35.5 L17 36 Q7 35 2 30 Z',
+    edge: 'M2 30 Q7 35 17 36 L35 35.5', grind: 'M35 33 L16 33 Q9 32.5 5 30.5',
+    grooves: 'M17 30 L31 30.5',
+    handle: 'M33 27.5 L59 25.5 Q63 25.5 63 28.5 Q63 31 59 31 L33 32 Z',
+    holes: 'M39 29.8 L43 29.5 M46 29.3 L50 29 M53 28.8 L57 28.5',
+    pivot: 35, pins: [[35.5, 30], [60, 28.3]],
   },
-  karambit: {
-    blade: [[5, 52], [8, 36], [20, 26], [36, 24], [37, 33], [24, 36], [15, 41]],
-    handle: [[36, 24], [50, 29], [54, 37], [46, 40], [37, 33]],
-    ring: [54, 40],
+  karambit: { // claw blade and finger ring
+    blade: 'M5 53 C3 36 17 23 37 23.5 L38 33.5 C27 33 19 38 15 43 C12 47 9 51 5 53 Z',
+    edge: 'M38 33.5 C27 33 19 38 15 43 C12 47 9 51 5 53', grind: 'M37 30.5 C26 29.5 16 36 10 46',
+    grooves: 'M14 36 C19 29 27 27 34 26.5',
+    handle: 'M37 23.5 C47 23 55 30 57 37 L49 43 Q48 38 45 37 Q44 34 41 34 Q40 33 38 33.5 Z',
+    pivot: 38, ring: [54, 43], pins: [[41, 28.5], [50, 35]],
   },
-  bayonet: {
-    blade: [[0, 32], [9, 28], [40, 28], [40, 35], [8, 35]],
-    guard: [[40, 20], [43, 20], [43, 40], [40, 40]],
-    handle: [[43, 28], [62, 28], [62, 35], [43, 35]],
+  bayonet: { // long clip point, straight crossguard with muzzle ring
+    blade: 'M1 32.5 Q6 30.5 11 27.5 L41 27.5 L41 36 L10 36 Q4 35.5 1 32.5 Z',
+    edge: 'M1 32.5 Q4 35.5 10 36 L41 36', grind: 'M41 33.5 L10 33.5 L4 32.8',
+    grooves: 'M13 30.5 L37 30.5',
+    guard: 'M39.5 19 Q42 15.5 44.5 19 Q46 22 43.5 24 L43.5 41 L40 41 L40 24 Q38 22 39.5 19 Z',
+    handle: 'M43 27.5 L59 27.5 Q63 28 63 31.5 Q63 35.5 59 36 L43 36 Z',
+    pivot: 41, pins: [[47, 31.7], [59, 31.7]],
   },
-  m9: {
-    blade: [[1, 34], [12, 24], [18, 27], [22, 23], [26, 27], [30, 23], [34, 27], [40, 25], [40, 40], [12, 40]],
-    guard: [[40, 20], [44, 20], [44, 44], [40, 44]],
-    handle: [[44, 27], [63, 26], [63, 39], [44, 38]],
+  m9: { // broad clip point, sawback and wire-cutter slot
+    blade: 'M1 33 Q7 31.5 13 24.5 L18 24.5 L20 27 L22 24.5 L24 27 L26 24.5 L28 27 L30 24.5 L32 27 L34 25 L41 25 L41 40 L14 40 Q5 39 1 33 Z',
+    edge: 'M1 33 Q5 39 14 40 L41 40', grind: 'M41 36.5 L13 36.5 L5 34',
+    holes: 'M11.5 32 L17 32', grooves: 'M22 31 L36 31',
+    guard: 'M40 20 Q42 18.5 44 20 L44.5 44 Q42 45.5 40 44 Z',
+    handle: 'M44 26.5 L58 26 L59 24.5 L62.5 25 L63 39.5 L59 40 L58 38.5 L44 38 Z',
+    pivot: 41, pins: [[60.5, 32.2]],
   },
-  flip: {
-    blade: [[6, 36], [14, 27], [34, 26], [36, 36], [18, 39]],
-    handle: [[34, 26], [56, 29], [60, 36], [52, 40], [34, 36]],
+  flip: { // drop-point folder
+    blade: 'M6 35.5 C10 29 18 25.5 26 26 L36 27 L36 36 L22 38.5 C14 39 9 38 6 35.5 Z',
+    edge: 'M6 35.5 C9 38 14 39 22 38.5 L36 36', grind: 'M36 33 L21 35 C14 36 10 36 8 35',
+    grooves: 'M17 30 Q21 28.5 26 29',
+    handle: 'M34 26.5 Q46 25 55 29 Q62 32 60 37 Q58 41 52 40.5 Q43 36 34 36.5 Z',
+    pivot: 36, pins: [[37.5, 31.5], [55, 35.5]],
   },
-  daggers: {
-    blade: [[4, 32], [24, 22], [32, 28], [32, 36], [24, 42]],
-    guard: [[32, 26], [36, 26], [36, 38], [32, 38]],
-    handle: [[36, 29], [46, 29], [46, 21], [52, 21], [52, 43], [46, 43], [46, 35], [36, 35]],
+  daggers: { // push dagger: leaf blade, T grip across the fist
+    blade: 'M3 32 Q14 23 25 22 Q30 26 33 29 L33 35 Q30 38 25 42 Q14 41 3 32 Z',
+    edge: 'M3 32 Q14 41 25 42 Q30 38 33 35', grind: 'M32 33 Q22 38.5 9 33',
+    grooves: 'M8 32 L30 32',
+    handle: 'M33 29 L45 29 L45 22 Q48.5 18.5 52 22 Q53.5 32 52 42 Q48.5 45.5 45 42 L45 35 L33 35 Z',
+    pivot: 33, pins: [[48.5, 24], [48.5, 40]],
   },
-  talon: {
-    blade: [[4, 46], [10, 30], [24, 22], [38, 24], [38, 34], [28, 34], [18, 36], [11, 40]],
-    handle: [[38, 24], [52, 24], [60, 30], [58, 36], [46, 34], [38, 34]],
-    ring: [58, 27],
+  talon: { // hawkbill with ring
+    blade: 'M4 47 C5 31 20 20 39 23.5 L39 34 C30 33.5 25 33 19 36 C13 39 8 42 4 47 Z',
+    edge: 'M39 34 C30 33.5 25 33 19 36 C13 39 8 42 4 47', grind: 'M38 31 C27 29.5 16 33 9 41',
+    grooves: 'M15 32 C21 26 29 25 36 26.5',
+    handle: 'M38 23.5 Q49 21.5 56 26 Q60 31 57 36 Q52 38 48 34.5 Q44 33 38 34 Z',
+    pivot: 39, ring: [56, 27], pins: [[42, 28.5], [50, 29]],
   },
 };
 
-const [skinCanvas, sg] = makeCanvas(SIZE, SIZE);
+const [skinCanvas, sg] = makeCanvas(SIZE * DETAIL, SIZE * DETAIL);
+sg.imageSmoothingEnabled = true;
 
 /** Fill the whole canvas with one finish. */
 function paint(skin: KnifeSkin, t: number): void {
   const g = sg;
+  g.setTransform(DETAIL, 0, 0, DETAIL, 0, 0);
   const fill = (stops: string[], slant = 20) => {
     const grad = g.createLinearGradient(0, 0, SIZE, slant);
     stops.forEach((c, i) => grad.addColorStop(i / (stops.length - 1), c));
@@ -120,76 +155,115 @@ function paint(skin: KnifeSkin, t: number): void {
   }
 }
 
-function path(g: Ctx, points: Points): void {
-  g.beginPath();
-  points.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
-  g.closePath();
+const OUTLINE = '#08040f';
+
+/** Stroke SVG path data. */
+function line(g: Ctx, d: string, color: string, width: number): void {
+  g.strokeStyle = color;
+  g.lineWidth = width;
+  g.stroke(new Path2D(d));
 }
 
-/** Outlined polygon; a canvas is used as its texture. */
-function solid(g: Ctx, points: Points, fill: string | HTMLCanvasElement | HTMLImageElement): void {
-  path(g, points);
-  g.strokeStyle = '#08040f';
-  g.lineWidth = 3;
-  g.stroke();
-  if (typeof fill === 'string') {
-    g.fillStyle = fill;
+/** Outlined shape; a canvas or image is used as its texture, colours as a top-to-bottom gradient. */
+function solid(g: Ctx, d: string, fill: string[] | HTMLCanvasElement | HTMLImageElement, inside?: () => void): void {
+  const p = new Path2D(d);
+  g.strokeStyle = OUTLINE;
+  g.lineWidth = 2;
+  g.stroke(p);
+  g.save();
+  g.clip(p);
+  if (Array.isArray(fill)) {
+    const grad = g.createLinearGradient(0, 22, 0, 42);
+    fill.forEach((c, i) => grad.addColorStop(i / (fill.length - 1), c));
+    g.fillStyle = grad;
+    g.fill(p);
+  } else g.drawImage(fill, 0, 0, SIZE, SIZE);
+  inside?.();
+  g.restore();
+}
+
+/** A rivet or screw head. */
+function pin(g: Ctx, [x, y]: [number, number]): void {
+  for (const [r, color] of [[1.7, OUTLINE], [1.25, '#8d8aa0'], [0.6, '#f1effa']] as const) {
+    g.fillStyle = color;
+    g.beginPath();
+    g.arc(x - (r < 1 ? 0.3 : 0), y - (r < 1 ? 0.3 : 0), r, 0, 7);
     g.fill();
-  } else {
-    g.save();
-    g.clip();
-    g.drawImage(fill, 0, 0, SIZE, SIZE);
-    g.restore();
   }
 }
 
-const [knifeCanvas, kg] = makeCanvas(SIZE, SIZE);
+const METAL = ['#d9d8e6', '#77758a', '#3c3a4c'];
+const GRIP = ['#514a6e', '#2b2440', '#151022'];
+
+const [knifeCanvas, kg] = makeCanvas(SIZE * DETAIL, SIZE * DETAIL);
+kg.imageSmoothingEnabled = true;
+kg.lineJoin = kg.lineCap = 'round';
 
 /** One knife on its own canvas, at rest orientation. */
 function knifeImage(model: KnifeModel, skin: KnifeSkin, t: number, fold: number): HTMLCanvasElement {
   const g = kg, shape = SHAPES[model];
+  g.setTransform(DETAIL, 0, 0, DETAIL, 0, 0);
   g.clearRect(0, 0, SIZE, SIZE);
   let texture: HTMLCanvasElement | HTMLImageElement = skinCanvas;
   if (isCustom(`skin-${skin}`)) texture = sprite(`skin-${skin}`);
   else paint(skin, t);
+  const skinned = model === 'daggers' || model === 'butterfly'; // handles wear the finish too
 
   // The blade turns about the pivot where it meets the handle.
-  const pivot = shape.blade.reduce((a, b) => (b[0] > a[0] ? b : a));
   g.save();
-  g.translate(pivot[0], 32);
+  g.translate(shape.pivot, 32);
   if (model === 'flip') g.rotate(fold * Math.PI);
   else if (model === 'butterfly') g.rotate(fold * 1.7);
-  g.translate(-pivot[0], -32);
-  solid(g, shape.blade, texture);
-  g.fillStyle = '#ffffff90'; // edge highlight
-  const [tip, next] = shape.blade;
-  path(g, [tip, next, [(tip[0] + next[0]) / 2 + 3, (tip[1] + next[1]) / 2 + 3]]);
-  g.fill();
+  g.translate(-shape.pivot, -32);
+  solid(g, shape.blade, texture, () => {
+    // Ground bevel: a brighter strip between the grind line and the edge, then the honed edge itself.
+    line(g, shape.edge, '#ffffff38', 6);
+    line(g, shape.grind, '#0000008c', 0.7);
+    line(g, shape.edge, '#ffffffd0', 1.1);
+    if (shape.grooves) {
+      line(g, shape.grooves, '#00000070', 1.6);
+      g.translate(0, 0.9);
+      line(g, shape.grooves, '#ffffff60', 0.4);
+    }
+  });
+  if (shape.holes && model === 'm9') line(g, shape.holes, OUTLINE, 2.6);
   g.restore();
 
-  if (shape.guard) solid(g, shape.guard, '#4a4a5c');
+  if (shape.guard) solid(g, shape.guard, METAL);
   if (model === 'butterfly') {
     g.save();
     g.translate(34, 32);
     g.rotate(-fold * 2.6);
     g.translate(-34, -32);
-    solid(g, [[34, 32], [63, 33], [62, 38], [34, 36]], texture);
+    solid(g, 'M33 32 L59 33 Q63 33 63 35.5 Q63 38.5 59 38.5 L33 36 Z', texture);
+    line(g, 'M39 34.5 L43 34.800 M46 35 L50 35.300 M53 35.5 L57 35.800', OUTLINE, 1.6);
     g.restore();
   }
-  solid(g, shape.handle, model === 'daggers' || model === 'butterfly' ? texture : '#2b2440');
-  if (model !== 'daggers' && model !== 'butterfly') { // grip studs
-    g.fillStyle = '#c8c2e0';
-    const [a, b] = [shape.handle[0], shape.handle[shape.handle.length - 3] ?? shape.handle[1]];
-    for (const f of [0.3, 0.7]) g.fillRect(a[0] + (b[0] - a[0]) * f, 31, 2, 2);
-  }
+  solid(g, shape.handle, skinned ? texture : GRIP, () => {
+    line(g, shape.handle, '#ffffff38', 1.4); // rounded scales
+    if (skinned) return;
+    // Cross-hatched grip
+    for (let x = shape.pivot + 8; x < 58; x += 2.6) {
+      line(g, `M${x} 18 l6 28`, '#00000066', 0.6);
+      line(g, `M${x + 0.7} 18 l6 28`, '#ffffff1c', 0.4);
+    }
+  });
+  if (shape.holes && model === 'butterfly') line(g, shape.holes, OUTLINE, 1.6);
+  for (const p of shape.pins) pin(g, p);
   if (shape.ring) {
-    for (const [width, color] of [[7, '#08040f'], [3, '#9a96ac']] as const) {
+    for (const [width, color] of [[5.6, OUTLINE], [3.4, '#77758a'], [1, '#e8e6f5']] as const) {
       g.strokeStyle = color;
       g.lineWidth = width;
       g.beginPath();
       g.arc(shape.ring[0], shape.ring[1], 5, 0, 7);
       g.stroke();
     }
+  }
+  if (model === 'bayonet') { // muzzle ring on the crossguard
+    g.fillStyle = OUTLINE;
+    g.beginPath();
+    g.arc(42, 20, 1.8, 0, 7);
+    g.fill();
   }
   return knifeCanvas;
 }
@@ -211,6 +285,9 @@ export function drawKnife(g: Ctx, knife: Loadout, x: number, y: number, size: nu
   const h = (size * img.height) / img.width;
   const one = (dx: number, dy: number, mirror: number) => {
     g.save();
+    // Procedural art and large drop-in art are smoothed; small drop-in pixel art stays crisp.
+    g.imageSmoothingEnabled = !own || img.width >= 128;
+    g.imageSmoothingQuality = 'high';
     g.translate(x + dx, y + dy);
     g.rotate(tilt + p.rot * mirror);
     g.scale(1, mirror * (Math.abs(p.flip) < 0.08 ? 0.08 : p.flip));
