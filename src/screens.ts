@@ -226,7 +226,7 @@ function drawPrompt(g: Ctx, s: GameState, hue: number): Button[] {
   const w = 196, x = 6, top = 70, chars = Math.floor((w - 12) / 7);
   const urgent = a.left < 3;
   const question = wrap(a.question.text, chars);
-  const options = a.question.options.map((o, i) => wrap(`[${i + 1}] ${o}`, chars));
+  const options = a.question.options.map((o, i) => wrap(`[${i + 1}] ${o} (${['AMMO', 'HEAL', 'RAGE'][i]})`, chars));
   const h = 25 + question.length * 10 + options.reduce((n, o) => n + o.length * 10 + 4, 0);
   neonBox(g, x, top, w, h, urgent ? 350 : 'rainbow', hue, '#0a0418f0');
   neonBox(g, x + 1, top + 1, w - 2, h - 2, urgent ? 350 : 'rainbow', hue, 'transparent');

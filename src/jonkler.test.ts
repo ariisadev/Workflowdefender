@@ -50,7 +50,7 @@ function kill(s: GameState, kind: EnemyKind = 'haiku') {
 
 /** Clears everyone but the boss first, so only `kill` scores kills. */
 function killsUntilBoss(s: GameState): number {
-  for (let n = 0; n <= 60; n++) {
+  for (let n = 0; n <= JONKLER.killsBetween[1]; n++) {
     s.enemies = [];
     for (let i = 0; i < 10 && !boss(s); i++) { s.player.hp = 100; update(s, still, DT); }
     if (boss(s)) return n;
@@ -61,7 +61,7 @@ function killsUntilBoss(s: GameState): number {
   throw new Error('he never came');
 }
 
-test('he comes after 25 ordinary kills, then every 25 to 45', () => {
+test('he comes after the first kill threshold, then within the rarer recurring window', () => {
   for (const mode of MODE_ORDER) {
     const s = newGame({ mode, seed: 'TEST', reduced: true });
     s.sfx.length = 0;
@@ -73,11 +73,11 @@ test('he comes after 25 ordinary kills, then every 25 to 45', () => {
     assert.ok(!isWall(s.map, e.x, e.y) && Math.hypot(e.x - s.player.x, e.y - s.player.y) > COMBAT.spawnDist - 0.5);
     for (let i = 0; i < 3; i++) {
       const n = killsUntilBoss(s);
-      assert.ok(n >= 25 && n <= 45, `${mode}: ${n}`);
+      assert.ok(n >= JONKLER.killsBetween[0] && n <= JONKLER.killsBetween[1], `${mode}: ${n}`);
     }
   }
   const seen = new Set(Array.from({ length: 5000 }, nextJonkler));
-  assert.deepEqual([Math.min(...seen), Math.max(...seen), seen.size], [25, 45, 21]);
+  assert.deepEqual([Math.min(...seen), Math.max(...seen), seen.size], [55, 85, 31]);
 });
 
 test('only one lives at a time, and kills made meanwhile do not queue another', () => {
@@ -91,7 +91,7 @@ test('only one lives at a time, and kills made meanwhile do not queue another', 
     assert.equal(s.enemies.filter((q) => q.kind === 'jonkler').length, 1);
   }
   const n = killsUntilBoss(s);
-  assert.ok(n >= 25, `came back after ${n}`);
+  assert.ok(n >= JONKLER.killsBetween[0], `came back after ${n}`);
 });
 
 test('sandbox: spawns on demand, one at a time, never by himself, and leaves no records', () => {

@@ -3,7 +3,7 @@ import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 /** Raise this whenever a change to maps, balance or simulation makes old speedrun times unfair. */
-export const GAME_VERSION = '4';
+export const GAME_VERSION = '5';
 /** Seconds per simulation step. Same as the movement substep, so nothing depends on the frame rate. */
 export const STEP = 1 / 240;
 
@@ -137,13 +137,14 @@ export const ENEMIES: Record<EnemyKind, EnemyStats> = {
   haiku: { hp: 24, speed: 3.6, damage: 8, radius: 0.22, height: 0.62, value: 100, hue: 170 },
   sonnet: { hp: 55, speed: 2.7, damage: 12, radius: 0.28, height: 0.8, value: 180, hue: 270 },
   opus: { hp: 170, speed: 1.9, damage: 26, radius: 0.36, height: 1.05, value: 500, hue: 25 },
+  agent: { hp: 300, speed: 2.8, damage: 30, radius: 0.36, height: 1.12, value: 1500, hue: 215 },
   jonkler: { hp: 650, speed: 4.2, damage: 35, radius: 0.36, height: 1.05, value: 5000, hue: 120 },
 };
 
 /** The rare miniboss. Health, speed, damage and score are in ENEMIES; MODES scales them as for everyone. */
 export const JONKLER = {
   /** Ordinary kills before the first one, then a random number between each. */
-  firstKills: 25, killsBetween: [25, 45] as const,
+  firstKills: 40, killsBetween: [55, 85] as const,
   /** Seconds before his first attack, then between attacks (divided by aggression). */
   firstAttack: 2, attackEvery: [1.2, 2.4] as const,
   /** Warnings and openings in real seconds: no mode ever shortens them. */
@@ -236,8 +237,13 @@ export const MODES: Record<ModeKind, ModeStats> = {
     promptEvery: null, aggression: 1.45, enemyHp: 1.05, enemyDamage: 1.35, spawn: 1.7,
     levelTime: 15, supplies: 0.6, respawn: 38, ragePenalty: 1, score: 2.5,
   },
+  unrestricted: {
+    label: 'UNRESTRICTED', blurb: 'more agents, less ammo, questionable life choices',
+    promptEvery: [10, 16], aggression: 1.7, enemyHp: 1.25, enemyDamage: 1.65, spawn: 2,
+    levelTime: 13, supplies: 0.42, respawn: 48, ragePenalty: 1.8, score: 3.5,
+  },
 };
-export const MODE_ORDER: ModeKind[] = ['bypass', 'acceptEdits', 'default', 'plan', 'dontAsk'];
+export const MODE_ORDER: ModeKind[] = ['bypass', 'acceptEdits', 'default', 'plan', 'dontAsk', 'unrestricted'];
 
 export const HYPER_SPEED = 1.6; // player.speed from which HYPER mode starts
 

@@ -4,7 +4,7 @@ import type { Streams } from './rng.ts';
 // Shared contract. World units are map cells; angles are radians, 0 = +x, y grows "down" the grid.
 // Heights (z) go from 0 (floor) to WALL_HEIGHT (ceiling, see config.ts).
 
-export type EnemyKind = 'haiku' | 'sonnet' | 'opus' | 'jonkler';
+export type EnemyKind = 'haiku' | 'sonnet' | 'opus' | 'agent' | 'jonkler';
 /** 'dangerous' is the legendary `--dangerously-skip-permissions` pickup. Purely an in-game joke. */
 export type PowerKind = 'fastmode' | 'sudo' | 'tokens' | 'dangerous';
 export type FirearmKind = 'pistol' | 'shotgun' | 'smg' | 'revolver' | 'machinegun';
@@ -13,7 +13,7 @@ export type WeaponKind = FirearmKind;
 export type HeldKind = FirearmKind | 'knife';
 export type PickupKind = PowerKind | 'pirate' | 'ammo' | WeaponKind;
 /** Game difficulty, themed on coding-agent permission modes. */
-export type ModeKind = 'bypass' | 'acceptEdits' | 'default' | 'plan' | 'dontAsk';
+export type ModeKind = 'bypass' | 'acceptEdits' | 'default' | 'plan' | 'dontAsk' | 'unrestricted';
 
 export type Sfx = HazardSound | 'pirate'
   | `fire-${WeaponKind}` | 'empty' | 'reload' | 'reloaded' | 'switch'

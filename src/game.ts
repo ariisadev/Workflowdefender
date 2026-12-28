@@ -84,6 +84,7 @@ interface Hidden {
   pirateUntil: number;
   /** Ordinary kills until the Jonkler is due. */
   jonklerIn: number;
+  agentSpawned: boolean;
   /** Escalations not seen yet, and whether the next event is one. */
   bag: EscalationKind[];
   escalate: boolean;
@@ -150,7 +151,7 @@ export function newGame(opts: {
   s.pickups = map.items.slice(0, sites).map((item) => ({ ...item, age: 0, fixed: true }));
   const h: Hidden = {
     flow: new Int32Array(map.w * map.h), cell: -1, cut: new Int32Array(map.w * map.h), cutCell: -1,
-    freeze: 0, spawnIn: 0.4, eventIn: betweenWith(rng.hazards, 20, 30), chatIn: 1, pirateUntil: 0, jonklerIn: JONKLER.firstKills, nextId: 1, recent: [], maxed: false,
+    freeze: 0, spawnIn: 0.4, eventIn: betweenWith(rng.hazards, 20, 30), chatIn: 1, pirateUntil: 0, jonklerIn: JONKLER.firstKills, agentSpawned: false, nextId: 1, recent: [], maxed: false,
     prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
     respawns: [], brains: new WeakMap(), rand: () => s.rng.encounters(),
     bag: [], escalate: true, branches: [], mergeIn: 0, queue: [], rest: 0, chain: 0,
@@ -256,11 +257,19 @@ function director(s: GameState, h: Hidden, dt: number): void {
     spawn(s, h, 'jonkler'); // finds no spot now and then: tried again next frame
     if (findJonkler(s)) h.jonklerIn = nextJonkler(s.rng.encounters);
   }
+  if (s.level >= 10 && !h.agentSpawned && s.enemies.length < HARD_CAP) {
+    const agent = spawn(s, h, 'agent');
+    if (agent) {
+      h.agentSpawned = true;
+      announce(s, 'A FULL AGENT HAS JOINED THE WORKFLOW');
+      say(s, agent, 'i supervise the subagents. quick question');
+    }
+  }
   if ((h.spawnIn -= dt) > 0) return;
   const spawnRate = MODES[s.mode].spawn;
   let wanted = s.time < 1 ? 2 : 1;
-  if (s.mode === 'dontAsk') {
-    h.spawnIn = COMBAT.waveEvery;
+  if (s.mode === 'dontAsk' || s.mode === 'unrestricted') {
+    h.spawnIn = COMBAT.waveEvery * (s.mode === 'unrestricted' ? 0.7 : 1);
     wanted = COMBAT.waveSize + Math.floor(1.5 * (s.level - 1));
   } else {
     h.spawnIn = Math.max(COMBAT.spawnFloor, COMBAT.spawnEvery - COMBAT.spawnFaster * (s.level - 1)) / spawnRate;
@@ -957,13 +966,13 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
       e.aim = h.rand() < 0.5 ? 'high' : 'low';
       return windUp('shot', 0.75);
     }
-    if (e.kind === 'opus' && d < SLAM.reach) {
+    if ((e.kind === 'opus' || e.kind === 'agent') && d < SLAM.reach) {
       b.special = betweenWith(h.rand, ...SLAM.every);
       e.aim = 'low'; // the renderer's JUMP! warning
       return windUp('slam', SLAM.windup);
     }
   }
-  if (e.kind === 'opus' && b.special <= 0 && d > 3 && s.enemies.length < aliveCap(s)) {
+  if ((e.kind === 'opus' || e.kind === 'agent') && b.special <= 0 && d > 3 && s.enemies.length < aliveCap(s)) {
     b.special = betweenWith(h.rand, 8, 12);
     e.aim = undefined;
     return windUp('summon', 1);
@@ -1244,7 +1253,8 @@ export function update(s: GameState, input: Input, dt: number): void {
     updateChallenge(s, run);
     if (s.over) return;
   }
-  if (!s.sandbox) updateApprovals(s, h.prompts, input.digit, dt, hasPower(s, 'dangerous'));
+  if (!s.sandbox) updateApprovals(s, h.prompts, input.digit, dt, hasPower(s, 'dangerous'), () =>
+    s.enemies.length < HARD_CAP ? spawn(s, h, 'sonnet') : undefined);
 
   h.chatIn -= dt;
   if (h.chatIn <= 0) {

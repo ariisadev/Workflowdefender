@@ -208,6 +208,7 @@ const guns: Record<WeaponKind, () => HTMLCanvasElement> = {
 const looks: [EnemyKind, string, string, string, string][] = [
   ['haiku', '#8ff5e0', '#46a99c', '#1fb6c9', 'H'],
   ['sonnet', '#ffb0e4', '#c0609e', '#8a4dff', 'S'],
+  ['agent', '#e3e7ff', '#6172b2', '#394ee8', 'A'],
   ['opus', '#ffd27a', '#c98435', '#e8384f', 'O'],
 ];
 

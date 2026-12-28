@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activatePower, DANGER_SPEED_MUL, newGame, update } from './game.ts';
 import { isWall } from './map.ts';
-import { COMBAT, ENEMIES, MODE_ORDER, WEAPONS } from './config.ts';
+import { COMBAT, ENEMIES, MODES, MODE_ORDER, WEAPONS } from './config.ts';
 import type { Enemy, EnemyKind, GameState, Input, ModeKind, WeaponKind } from './types.ts';
 
 const still: Input = {
@@ -239,7 +239,7 @@ test('a kill scores and boosts; the combo decays one step at a time', () => {
   assert.equal(s.multiplier, 1);
 });
 
-test('answering a prompt pays; rudeness stuns; digits never switch weapons around it', () => {
+test('answering a prompt pays; digits never switch weapons around it', () => {
   const s = room();
   give(s, 'smg');
   s.weapon = 'pistol';
@@ -256,10 +256,10 @@ test('answering a prompt pays; rudeness stuns; digits never switch weapons aroun
   assert.equal(s.weapon, 'pistol');
   run(s, 0.5);
   const score = s.score, reserve = s.arsenal.pistol!.reserve;
-  update(s, { ...still, digit: 3 }, DT);
+  update(s, { ...still, digit: 1 }, DT);
   assert.equal(s.approval, null);
   assert.ok(s.score > score && s.arsenal.pistol!.reserve > reserve && s.sfx.includes('answer'));
-  assert.ok(e.stunned > 2.5);
+  assert.equal(e.enraged, false);
   update(s, { ...still, digit: 3 }, DT);
   assert.equal(s.weapon, 'pistol', 'switched right after answering');
   run(s, 0.5);
@@ -424,4 +424,31 @@ test('ordinary survival waves can spawn red enemies without a missed prompt', ()
   run(s, 1);
   assert.ok(s.enemies.some((enemy) => enemy.enraged));
   assert.equal(s.ignored, 0);
+});
+
+test('prompt option two heals and option three spawns an enraged responder', () => {
+  const s = room(), requester = enemy('haiku', 4, 4), mad = enemy('sonnet', 5, 4);
+  s.enemies.push(requester);
+  const p = newPrompts(s);
+  s.player.hp = 50;
+  for (const choice of [2, 3]) {
+    p.nextIn = 0;
+    updateApprovals(s, p, 0, DT, false);
+    updateApprovals(s, p, choice, 0.5, false, () => { s.enemies.push(mad); return mad; });
+  }
+  assert.equal(s.player.hp, 60);
+  assert.equal(mad.enraged, true);
+  assert.equal(requester.enraged, false);
+  assert.equal(s.ignored, 0);
+});
+
+test('level ten introduces one full agent in survival', () => {
+  const s = game('unrestricted');
+  s.time = MODES.unrestricted.levelTime * 9;
+  run(s, 1);
+  assert.equal(s.level, 10);
+  assert.equal(s.enemies.filter((enemy) => enemy.kind === 'agent').length, 1);
+  s.enemies = s.enemies.filter((enemy) => enemy.kind !== 'agent');
+  run(s, 1);
+  assert.equal(s.enemies.some((enemy) => enemy.kind === 'agent'), false);
 });
