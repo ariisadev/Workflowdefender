@@ -111,9 +111,10 @@ export interface Particle {
   /** World units, about 0.02..0.08. */
   size: number;
   hue: number;
+  splatter?: boolean;
 }
 
-/** A shotgunned subagent's cartoon exit. Cosmetic only: nothing can hit or be hit by it. */
+/** A purged subagent's cartoon exit. Cosmetic only: nothing can hit or be hit by it. */
 export interface Corpse {
   kind: EnemyKind;
   x: number; y: number; z: number;

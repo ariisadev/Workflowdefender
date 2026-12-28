@@ -363,18 +363,21 @@ export function renderWorld(g: Ctx, s: GameState): void {
   }
   for (const q of s.particles) {
     const { depth, sx } = project(q.x, q.y);
-    if (!visible(sx, depth)) continue;
+    if (!visible(sx, depth) || (q.splatter && calm)) continue;
     things.push({ depth, draw: () => {
       const size = Math.min(16, Math.max(1.5, (q.size * focal) / depth));
       const a = q.hue + q.life * 4;
-      g.fillStyle = hsl(q.hue, 60);
+      g.fillStyle = q.splatter ? `hsl(${q.hue} 70% 33%)` : hsl(q.hue, 60);
       g.globalAlpha = Math.min(1, (q.life / q.maxLife) * 2.5);
       const c = Math.cos(a) * size / 2, d = Math.sin(a) * size / 2, sy = screenY(q.z, depth);
       g.beginPath();
-      g.moveTo(sx - c, sy - d);
-      g.lineTo(sx + d * 0.7, sy - c * 0.7);
-      g.lineTo(sx + c, sy + d);
-      g.lineTo(sx - d * 0.7, sy + c * 0.7);
+      if (q.splatter) g.ellipse(sx, sy, size * 0.45, size * 0.68, a, 0, Math.PI * 2);
+      else {
+        g.moveTo(sx - c, sy - d);
+        g.lineTo(sx + d * 0.7, sy - c * 0.7);
+        g.lineTo(sx + c, sy + d);
+        g.lineTo(sx - d * 0.7, sy + c * 0.7);
+      }
       g.fill();
       g.globalAlpha = 1;
     } });

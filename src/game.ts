@@ -168,14 +168,14 @@ export function newGame(opts: {
 
 // ---------- effects ----------
 
-function burst(s: GameState, x: number, y: number, z: number, count: number, hue: number, spread: number, force: number): void {
+function burst(s: GameState, x: number, y: number, z: number, count: number, hue: number, spread: number, force: number, splatter = false): void {
   for (let i = 0; i < count; i++) {
     const a = Math.random() * Math.PI * 2, v = between(0.2, 1) * force;
     const life = between(0.4, 1.3);
     s.particles.push({
       x, y, z,
       vx: Math.cos(a) * v, vy: Math.sin(a) * v, vz: between(-0.3, 1.2) * force,
-      life, maxLife: life,
+      life, maxLife: life, splatter,
       size: between(0.02, 0.07),
       hue: (hue + between(-spread, spread) + 360) % 360,
     });
@@ -322,6 +322,9 @@ function dropLoot(s: GameState, e: Enemy, melee: boolean): void {
 
 function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
   s.enemies.splice(s.enemies.indexOf(e), 1);
+  if (s.sandbox && !s.reduced) {
+    burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height * 0.45, 10, 0, 9, 1.4, true);
+  }
   const stepped = s.comboTime > 0;
   s.multiplier = stepped ? Math.min(MAX_MULTIPLIER, s.multiplier + 1) : 1;
   s.comboTime = COMBO_TIME;
@@ -522,8 +525,10 @@ function stab(s: GameState, h: Hidden): void {
   const damage = hasPower(s, 'sudo') ? 9999 : KNIFE.damage * (1 + KNIFE.momentum * clamp(p.speed - 1, 0, 1));
   const dead = wound(s, h, e, damage, Math.cos(p.angle), Math.sin(p.angle), KNIFE.knockback, 'hit');
   s.sfx.push('stab');
-  if (dead) purge(s, h, e, true);
-  else burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height / 2, s.reduced ? 3 : 9, e.hue, 20, 1);
+  if (dead) {
+    knockOut(s, h, e);
+    purge(s, h, e, true);
+  } else burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height / 2, s.reduced ? 3 : 9, e.hue, 20, 1);
 }
 
 function shoot(s: GameState, h: Hidden, kind: FirearmKind): void {
@@ -546,7 +551,7 @@ function shoot(s: GameState, h: Hidden, kind: FirearmKind): void {
   // Purged only after the whole blast, so every pellet counts towards the force.
   const dead = [...struck].filter((e) => e.hp <= 0);
   for (const e of dead) {
-    if (kind === 'shotgun') knockOut(s, h, e);
+    knockOut(s, h, e);
     purge(s, h, e);
   }
   if (kind === 'shotgun') {

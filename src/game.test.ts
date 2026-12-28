@@ -456,3 +456,27 @@ test('level ten introduces one full agent in survival', () => {
   run(s, 1);
   assert.equal(s.enemies.some((enemy) => enemy.kind === 'agent'), false);
 });
+
+test('every weapon creates one cartoon knockout on a kill', () => {
+  for (const weapon of ['pistol', 'shotgun', 'smg', 'revolver', 'machinegun', 'knife'] as const) {
+    const s = room();
+    if (weapon === 'knife') s.weapon = weapon;
+    else give(s, weapon);
+    s.enemies.push(dummy('haiku', 3.2, 4.5, 1));
+    update(s, fire, DT);
+    assert.equal(s.corpses.length, 1, weapon);
+    assert.ok(s.corpses[0].vx > 0, weapon);
+    assert.ok(!s.particles.some((particle) => particle.splatter));
+  }
+});
+
+test('mild splatter is sandbox only and respects reduced effects', () => {
+  for (const reduced of [false, true]) {
+    const s = room();
+    s.sandbox = newGame({ mode: 'bypass', seed: 'TEST', reduced, sandbox: true }).sandbox;
+    s.reduced = reduced;
+    s.enemies.push(dummy('haiku', 3.2, 4.5, 1));
+    update(s, fire, DT);
+    assert.equal(s.particles.filter((particle) => particle.splatter).length, reduced ? 0 : 10);
+  }
+});
