@@ -1,6 +1,6 @@
 // Browser side of the music: two <audio> decks, imported files in IndexedDB, and dev-only discovery of music/.
 // Nothing here touches the DOM until initMusic(), so node tests can import it.
-import { isAudioFile, Jukebox, ORDERS, trackInfo, type Deck, type Scene, type Track } from './music.ts';
+import { isAudioFile, Jukebox, ORDERS, publicTracks, trackInfo, type Deck, type Scene, type Track, type TrackMetadata } from './music.ts';
 
 const PREFS = 'perish-music';
 export let jukebox: Jukebox;
@@ -18,6 +18,7 @@ class AudioDeck implements Deck {
   private pending = false;
 
   constructor() {
+    this.el.crossOrigin = 'anonymous';
     this.el.preservesPitch = false; // so the death screen still sounds like a tape stopping
   }
   connect(ctx: AudioContext, out: AudioNode): void {
@@ -77,7 +78,7 @@ export function spectrum(): Uint8Array {
 
 // ---------- storage ----------
 
-interface Stored { id: string; file: string; blob: Blob; }
+interface Stored { id: string; file: string; blob: Blob; meta?: TrackMetadata; }
 
 async function db<T>(mode: IDBTransactionMode, run: (store: IDBObjectStore) => IDBRequest<T>): Promise<T> {
   const open = indexedDB.open(PREFS, 1);
@@ -105,6 +106,7 @@ function probe(url: string): Promise<number | null | undefined> {
     const timer = setTimeout(done, 10_000, undefined);
     a.onloadedmetadata = () => done(Number.isFinite(a.duration) ? a.duration : undefined);
     a.onerror = () => done(null);
+    a.crossOrigin = 'anonymous';
     a.preload = 'metadata';
     a.src = url;
   });
@@ -119,8 +121,21 @@ async function measure(t: Track): Promise<void> {
 /** Files in the local music/ folder, listed by the dev server only (see vite.config.ts). */
 async function discover(): Promise<Track[]> {
   try {
-    const list: { file: string; title?: string; artist?: string }[] = await (await fetch('__music')).json();
+    const list: ({ file: string } & TrackMetadata)[] = await (await fetch('__music')).json();
     return list.map((f) => ({ id: `file:${f.file}`, url: `music/${encodeURIComponent(f.file)}`, ...trackInfo(f.file, f) }));
+  } catch {
+    return [];
+  }
+}
+
+async function discoverPublic(): Promise<Track[]> {
+  const configured: string | undefined = import.meta.env.VITE_SOUNDTRACK_MANIFEST_URL;
+  if (!configured) return [];
+  try {
+    const url = new URL(configured, location.href);
+    if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password) return [];
+    const response = await fetch(url, { credentials: 'omit', signal: AbortSignal.timeout(5000) });
+    return response.ok ? publicTracks(await response.json(), new URL(response.url || url.href)) : [];
   } catch {
     return [];
   }
@@ -129,11 +144,17 @@ async function discover(): Promise<Track[]> {
 async function library(): Promise<void> {
   let stored: Stored[] = [];
   try { stored = await db<Stored[]>('readonly', (s) => s.getAll()); } catch { /* storage blocked: imports last the session */ }
-  const tracks: Track[] = stored.map((s) => ({ id: s.id, url: URL.createObjectURL(s.blob), imported: true, ...trackInfo(s.file) }));
-  if (import.meta.env.DEV) tracks.push(...await discover());
-  for (const t of tracks) jukebox.add(t);
+  const tracks: Track[] = stored.map((s) => ({ id: s.id, url: URL.createObjectURL(s.blob), imported: true, ...trackInfo(s.file, s.meta) }));
+  const [local, published] = await Promise.all([import.meta.env.DEV ? discover() : [], discoverPublic()]);
+  tracks.push(...local, ...published);
+  // Keep the user’s selected copy if both the browser and the dev folder have it.
+  const preferred = (track: Track) => Number(track.id === jukebox.current || track.id === jukebox.encounter);
+  tracks.sort((a, b) => preferred(b) - preferred(a));
+  for (const t of tracks) {
+    if (!jukebox.add(t) && t.imported) URL.revokeObjectURL(t.url);
+  }
   jukebox.ready = true;
-  await Promise.all(tracks.map(measure));
+  await Promise.all(jukebox.tracks.map(measure));
 }
 
 export function initMusic(): void {
@@ -161,9 +182,27 @@ export function updateMusic(dt: number, scene: Scene): 'fallback' | null {
 
 /** Keeps the chosen files. Returns a line to show the player. */
 export async function importTracks(files: Iterable<File>): Promise<string> {
+  const batch = [...files];
+  const sidecar = batch.find((file) => file.name === 'tracks.json');
+  let metadata: Record<string, TrackMetadata> = {};
   let added = 0, problem = '';
-  for (const file of files) {
-    if (jukebox.tracks.some((t) => t.imported && t.name === trackInfo(file.name).name)) { problem = 'ALREADY ADDED'; continue; }
+  if (sidecar) {
+    try {
+      const parsed: unknown = JSON.parse(await sidecar.text());
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error('Invalid metadata');
+      metadata = parsed as Record<string, TrackMetadata>;
+    } catch { problem = 'COULD NOT READ TRACKS.JSON'; }
+  }
+  for (const file of batch) {
+    if (file === sidecar) continue;
+    const entry = Object.hasOwn(metadata, file.name) ? metadata[file.name] : undefined;
+    const info = trackInfo(file.name, entry ?? {});
+    const { title, artist, gainDb } = info;
+    const meta = { title, artist, gainDb };
+    if (jukebox.hasTrack(info) || jukebox.tracks.some((t) => t.imported && t.name.toLowerCase() === info.name.toLowerCase())) {
+      problem = 'ALREADY ADDED';
+      continue;
+    }
     const url = URL.createObjectURL(file);
     const duration = isAudioFile(file.name) ? await probe(url) : null;
     if (duration === null) {
@@ -172,10 +211,14 @@ export async function importTracks(files: Iterable<File>): Promise<string> {
       continue;
     }
     const id = `user:${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-    jukebox.add({ id, url, duration, imported: true, ...trackInfo(file.name) });
+    if (!jukebox.add({ id, url, duration, imported: true, ...info })) {
+      URL.revokeObjectURL(url);
+      problem = 'ALREADY ADDED';
+      continue;
+    }
     added++;
     try {
-      await db('readwrite', (s) => s.put({ id, file: file.name, blob: file } satisfies Stored));
+      await db('readwrite', (s) => s.put({ id, file: file.name, blob: file, meta } satisfies Stored));
     } catch {
       problem = 'NOT SAVED: STORAGE FULL OR BLOCKED';
     }

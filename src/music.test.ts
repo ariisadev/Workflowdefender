@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { isAudioFile, Jukebox, trackInfo, type Deck, type Scene, type Track } from './music.ts';
+import { isAudioFile, Jukebox, publicTracks, trackInfo, type Deck, type Scene, type Track } from './music.ts';
 
 class FakeDeck implements Deck {
   url: string | null = null;
@@ -34,7 +34,7 @@ function setup(names = ['freedom-dive', 'why-so-serious', 'why-so-serious-phonk'
 }
 
 test('track names come from known files, "Artist - Title" names, or metadata', () => {
-  assert.deepEqual(trackInfo('why-so-serious-phonk.mp3'), { name: 'why-so-serious-phonk', title: 'Why So Serious? - Phonk Remix', artist: 'UNKNOWN ARTIST' });
+  assert.deepEqual(trackInfo('why-so-serious-phonk.mp3'), { name: 'why-so-serious-phonk', title: 'Jonkler: Why So Serious (Aggressive Joker Phonk Remix)', artist: 'GavinZBeats' });
   assert.equal(trackInfo('xi - Blue Zenith.ogg').artist, 'xi');
   assert.equal(trackInfo('xi - Blue Zenith.ogg').title, 'Blue Zenith');
   assert.equal(trackInfo('a.wav', { title: 'Café — ünï', artist: 'B' }).title, 'Cafe - uni');
@@ -144,7 +144,7 @@ test('the encounter track is reserved from the playlist, and can be reassigned o
   box.skip(1);
   assert.equal(box.current, 'freedom-dive');
   run(0.1, { browsing: true });
-  box.skip(1, true); // the music page may preview the reserved track
+  box.skip(-1, true); // the music page may preview the reserved track
   run(2);
   assert.equal(main.url, 'u/why-so-serious');
   run(1, { browsing: false });
@@ -191,4 +191,69 @@ test('play/pause holds the position, and removing tracks falls back safely', () 
   assert.ok(main.paused && main.url === null);
   assert.equal(box.current, '');
   assert.equal(box.encounter, undefined);
+});
+
+
+test('the soundtrack names resolve to the requested releases and the upload alias deduplicates', () => {
+  const credits = [
+    ['why-so-serious-phonk', 'GavinZBeats', 'Jonkler: Why So Serious (Aggressive Joker Phonk Remix)'],
+    ['freedom-dive-extended', 'xi', 'FREEDOM DiVE (Extended)'],
+    ['flamewall', 'Camellia', 'Flamewall'],
+    ['universal-collapse', 'DM DOKURO', 'Universal Collapse'],
+    ['oshama-scramble-uncut-edition', 't+pazolite', 'Oshama Scramble! (Uncut Edition)'],
+    ['the-cyber-grind', 'Meganeko', 'The Cyber Grind'],
+    ['sonic-blaster', 'F-777', 'Sonic Blaster'],
+    ['exit-this-earths-atomosphere', 'Camellia', "Exit This Earth's Atomosphere"],
+  ];
+  const { box } = setup(credits.map(([name]) => name));
+  for (const [name, artist, title] of credits) {
+    assert.equal(box.track(name)?.artist, artist);
+    assert.equal(box.track(name)?.title, title);
+  }
+  const info = trackInfo('Jonkler- Why So Serious (AGRESSIVE JOKER PHONK REMIX).ogg');
+  assert.equal(box.add({ ...info, id: 'alternate-file', url: 'u/copy' }), false);
+  assert.equal(box.tracks.length, 8);
+});
+
+test('per-track loudness gains apply to both decks without altering the music setting', () => {
+  const { box, main, boss, run } = setup();
+  box.track('freedom-dive')!.gainDb = -6;
+  box.track('why-so-serious')!.gainDb = -3;
+  run(2);
+  assert.ok(Math.abs(main.volume - 0.6 * 10 ** (-6 / 20)) < 0.001);
+  run(3, { boss: 8 });
+  assert.ok(Math.abs(boss.volume - 0.6 * 10 ** (-3 / 20)) < 0.001);
+  run(1, { volume: 0 });
+  assert.equal(boss.volume, 0);
+});
+
+test('an ended gameplay track does not restart underneath the encounter', () => {
+  const { box, main, boss, run } = setup();
+  box.order = 'sequential';
+  run(2);
+  run(3, { boss: 9 });
+  Object.assign(main, { ended: true, paused: true });
+  run(2);
+  assert.equal(box.current, 'freedom-dive');
+  assert.ok(main.paused && !boss.paused);
+  run(3, { boss: null });
+  assert.equal(box.current, 'why-so-serious-phonk');
+  assert.ok(!main.paused && boss.paused);
+});
+
+
+test('a configured public catalogue resolves licensed files next to its manifest', () => {
+  const host = new URL('https://audio.example.net/catalogue/tracks.json');
+  const list = publicTracks({
+    'flamewall.mp3': { gainDb: -3 },
+    'F-777 - Sonic Blaster.ogg': {},
+    '../private.mp3': {},
+    'https://other.example/track.wav': {},
+    'misc.txt': {},
+  }, host);
+  assert.deepEqual(list.map(({ title, url, gainDb }) => [title, url, gainDb]), [
+    ['Flamewall', 'https://audio.example.net/catalogue/flamewall.mp3', -3],
+    ['Sonic Blaster', 'https://audio.example.net/catalogue/F-777%20-%20Sonic%20Blaster.ogg', undefined],
+  ]);
+  assert.deepEqual(publicTracks({ 'flamewall.mp3': {} }, new URL('file:///tmp/tracks.json')), []);
 });

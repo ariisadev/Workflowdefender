@@ -6,6 +6,7 @@ export interface Track {
   name: string;
   title: string; artist: string;
   duration?: number;
+  gainDb?: number;
   broken?: boolean;
   imported?: boolean;
 }
@@ -43,21 +44,55 @@ export type Order = (typeof ORDERS)[number];
 
 export const isAudioFile = (file: string) => /\.(mp3|ogg|wav)$/i.test(file);
 
+const PHONK: [string, string] = ['Jonkler: Why So Serious (Aggressive Joker Phonk Remix)', 'GavinZBeats'];
 const KNOWN: Record<string, [string, string]> = {
   'freedom-dive': ['FREEDOM DiVE', 'xi'],
+  'freedom-dive-extended': ['FREEDOM DiVE (Extended)', 'xi'],
+  'flamewall': ['Flamewall', 'Camellia'],
+  'universal-collapse': ['Universal Collapse', 'DM DOKURO'],
+  'oshama-scramble': ['Oshama Scramble!', 't+pazolite'],
+  'oshama-scramble-uncut-edition': ['Oshama Scramble! (Uncut Edition)', 't+pazolite'],
+  'the-cyber-grind': ['The Cyber Grind', 'Meganeko'],
+  'sonic-blaster': ['Sonic Blaster', 'F-777'],
+  'exit-this-earths-atomosphere': ["Exit This Earth's Atomosphere", 'Camellia'],
   'why-so-serious': ['Why So Serious?', 'Hans Zimmer & James Newton Howard'],
-  'why-so-serious-phonk': ['Why So Serious? - Phonk Remix', 'UNKNOWN ARTIST'],
+  'why-so-serious-phonk': PHONK,
+  'jonkler-why-so-serious-agressive-joker-phonk-remix': PHONK,
+  'jonkler-why-so-serious-aggressive-joker-phonk-remix': PHONK,
 };
 // The bitmap font is ASCII only.
 const plain = (s: string) => s.normalize('NFKD').replace(/\p{M}/gu, '').replace(/[\u2012-\u2015]/g, '-').replace(/[^ -~]/g, '?');
 
-export function trackInfo(file: string, meta: { title?: unknown; artist?: unknown } = {}): Pick<Track, 'name' | 'title' | 'artist'> {
+const normalized = (s: string) => plain(s.replace(/['’]/g, '')).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+
+export interface TrackMetadata { title?: unknown; artist?: unknown; gainDb?: unknown; }
+export function trackInfo(file: string, meta: TrackMetadata = {}): Pick<Track, 'name' | 'title' | 'artist' | 'gainDb'> {
   const name = file.replace(/\.[^.]*$/, '');
   const [, byArtist, byTitle] = /^(.+?) - (.+)$/.exec(name) ?? [];
-  const [title, artist] = KNOWN[name.toLowerCase()] ?? [byTitle ?? name, byArtist ?? 'UNKNOWN ARTIST'];
-  const or = (v: unknown, fallback: string) => plain(typeof v === 'string' && v ? v : fallback);
-  return { name, title: or(meta.title, title), artist: or(meta.artist, artist) };
+  const key = normalized(name);
+  const known = Object.hasOwn(KNOWN, key) ? KNOWN[key] : undefined;
+  const [title, artist] = known ?? [byTitle ?? name, byArtist ?? 'UNKNOWN ARTIST'];
+  const or = (v: unknown, fallback: string) => plain(typeof v === 'string' && v.trim() ? v.trim() : fallback);
+  const { gainDb } = meta;
+  return { name, title: or(meta.title, title), artist: or(meta.artist, artist),
+    ...(typeof gainDb === 'number' && Number.isFinite(gainDb) ? { gainDb: Math.max(-40, Math.min(4, gainDb)) } : {}),
+  };
 }
+
+/** An opted-in public catalogue lists filenames relative to its own directory. */
+export function publicTracks(manifest: unknown, manifestUrl: URL): Track[] {
+  if (!['https:', 'http:'].includes(manifestUrl.protocol) || manifestUrl.username || manifestUrl.password) return [];
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) return [];
+  const folder = new URL('.', manifestUrl);
+  return Object.entries(manifest).flatMap(([file, metadata]) => {
+    if (!isAudioFile(file) || /[\\/\u0000-\u001f]/.test(file)) return [];
+    const meta = metadata && typeof metadata === 'object' && !Array.isArray(metadata) ? metadata as TrackMetadata : {};
+    return [{ id: `public:${file}`, url: new URL(encodeURIComponent(file), folder).href, ...trackInfo(file, meta) }];
+  });
+}
+
+const trackKey = ({ title, artist }: Pick<Track, 'title' | 'artist'>) =>
+  JSON.stringify([plain(title).toLowerCase().replace(/[^a-z0-9]/g, ''), plain(artist).toLowerCase().replace(/[^a-z0-9+]/g, '')]);
 
 const FADE = 0.7;
 // [level, lowpass Hz, playback rate, seconds to get there]
@@ -116,9 +151,16 @@ export class Jukebox {
     return this.tracks.filter((t) => t !== reserved && !t.broken);
   }
 
-  add(track: Track): void {
+  hasTrack(track: Pick<Track, 'title' | 'artist'>): boolean {
+    const key = trackKey(track);
+    return this.tracks.some((entry) => trackKey(entry) === key);
+  }
+
+  add(track: Track): boolean {
+    if (this.track(track.id) || this.hasTrack(track)) return false;
     this.tracks.push(track);
     this.tracks.sort((a, b) => a.title.localeCompare(b.title));
+    return true;
   }
 
   remove(id: string): void {
@@ -196,10 +238,11 @@ export class Jukebox {
       if (this.current && this.current !== reserved?.id) this.lastFree = this.current;
     }
 
-    if (main.ended && this.playing) {
-      if (this.order !== 'loop') this.skip(1);
+    const bossUrl = reserved && !reserved.broken ? reserved.url : null;
+    const fighting = scene.boss !== null && !scene.browsing;
+    if (main.ended && this.playing && !(fighting && bossUrl)) {
+      if (this.order !== 'loop') this.skip(1, scene.browsing);
       main.time = 0;
-      main.play();
     }
     const url = this.track(this.current)?.url ?? null;
     if (main.url !== url) {
@@ -207,7 +250,6 @@ export class Jukebox {
       this.fade[0] = 0;
     }
 
-    const bossUrl = reserved && !reserved.broken ? reserved.url : null;
     let rewind = scene.boss !== null && scene.boss !== this.bossId;
     if (scene.boss !== this.bossId) this.fallbackDone = false;
     this.bossId = scene.boss;
@@ -216,12 +258,8 @@ export class Jukebox {
       this.fade[1] = 0;
       rewind = true;
     }
-    if (boss.ended) {
-      boss.time = this.offset();
-      boss.play();
-    } else if (rewind && bossUrl) boss.time = this.offset();
+    if (bossUrl && (rewind || (fighting && boss.ended))) boss.time = this.offset();
 
-    const fighting = scene.boss !== null && !scene.browsing;
     const active = !this.playing ? null : fighting && bossUrl ? boss : url ? main : null;
 
     const mood = scene.browsing || scene.situation === 'menu' ? MOODS.play
@@ -240,7 +278,8 @@ export class Jukebox {
       const other = i ? main : boss;
       const on = deck === active && other.paused;
       this.fade[i] = Math.max(0, Math.min(1, this.fade[i] + (on ? dt : -dt) / FADE));
-      deck.volume = Math.min(1, scene.volume * 0.6 * this.level * this.fade[i]);
+      const gainDb = (i ? reserved : this.track(this.current))?.gainDb ?? 0;
+      deck.volume = Math.min(1, scene.volume * 0.6 * this.level * this.fade[i] * 10 ** (gainDb / 20));
       deck.rate = rate;
       deck.muffle(cutoff, secs);
       if (on) {

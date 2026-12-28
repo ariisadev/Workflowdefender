@@ -2,7 +2,7 @@
 import { ORDERS } from './music.ts';
 import { importTracks, jukebox, removeTrack, spectrum } from './musicPlayer.ts';
 import { drawConfetti, type Button, type Item } from './screens.ts';
-import { hsl, neonBox, rainbow, text, textWidth } from './text.ts';
+import { hsl, neonBox, rainbow, text, textWidth, wrap } from './text.ts';
 
 type Ctx = CanvasRenderingContext2D;
 export interface MusicSettings { music: number; musicMuted: boolean; }
@@ -21,7 +21,7 @@ function pickFiles(): void {
     picker = document.createElement('input');
     picker.type = 'file';
     picker.multiple = true;
-    picker.accept = '.mp3,.ogg,.wav,audio/mpeg,audio/ogg,audio/wav';
+    picker.accept = '.mp3,.ogg,.wav,.json,audio/mpeg,audio/ogg,audio/wav';
     picker.onchange = async () => {
       message = 'IMPORTING...';
       message = await importTracks([...picker!.files!]);
@@ -91,12 +91,14 @@ export function drawMusic(g: Ctx, t: number, calm: boolean, items: Item[], selec
   const at = jukebox.tracks.indexOf(track!);
   const tag = !track ? '' : track === jukebox.encounterTrack() ? 'JONKLER ONLY ' : track.imported ? 'IMPORTED ' : '';
   text(g, `${tag}${at + 1}/${jukebox.tracks.length}`, x + bw - 8, y + 33, 1, '#ffe14d', 'right');
-  text(g, short(track?.title ?? 'NO TRACKS', chars), c, y + 45, 1, 'rainbow', 'center', hue * 2);
-  text(g, short(track?.artist ?? 'import ur own mp3, ogg or wav', chars), c, y + 56, 1, '#c9bfe8', 'center');
+  const title = wrap(track?.title ?? 'NO TRACKS', chars);
+  title.slice(0, 2).forEach((line, i) => text(g, i === 1 && title.length > 2 ? short(line + '..', chars) : line,
+    c, y + 45 + i * 10, 1, 'rainbow', 'center', hue * 2));
+  text(g, short(track?.artist ?? 'import ur own mp3, ogg or wav', chars), c, y + (title.length > 1 ? 66 : 56), 1, '#c9bfe8', 'center');
 
   const bands = spectrum(), n = 32, step = inner / n;
   for (let i = 0; i < n; i++) {
-    const h = 1 + Math.round(((bands[i] ?? 0) / 255) * 17);
+    const h = 1 + Math.round(((bands[i] ?? 0) / 255) * (title.length > 1 ? 10 : 17));
     g.fillStyle = hsl(hue * 2 + i * 11);
     g.fillRect(x + 8 + Math.round(i * step), y + 85 - h, Math.max(1, Math.floor(step) - 2), h);
   }
