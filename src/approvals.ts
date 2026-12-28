@@ -1,6 +1,7 @@
 // The "may i?" prompts: one at a time, never pausing the game.
 import type { Enemy, GameState } from './types.ts';
 import { ENEMIES, MODES, RAGE, WEAPONS } from './config.ts';
+import { betweenWith, pickWith } from './rng.ts';
 import { ammoKind } from './inventory.ts';
 import { ANSWER_LINES, QUESTIONS, RAGE_LINES, RUDE_LINES } from './content.ts';
 
@@ -18,7 +19,8 @@ export interface Prompts {
   warned: number;
 }
 
-const pick = <T>(list: readonly T[]): T => list[(Math.random() * list.length) | 0];
+/** For lines nobody plays differently because of. */
+const pick = <T>(list: readonly T[]): T => pickWith(Math.random, list);
 
 export function say(s: GameState, e: Enemy, line: string): void {
   e.line = line;
@@ -30,7 +32,7 @@ export function say(s: GameState, e: Enemy, line: string): void {
 
 function nextDelay(s: GameState): number {
   const [min, max] = MODES[s.mode].promptEvery ?? [Infinity, Infinity];
-  return min === Infinity ? Infinity : min + Math.random() * (max - min);
+  return min === Infinity ? Infinity : betweenWith(s.rng.prompts, min, max);
 }
 
 export const newPrompts = (s: GameState): Prompts => ({ nextIn: nextDelay(s), lock: 0, warned: 0 });
@@ -93,9 +95,9 @@ export function updateApprovals(s: GameState, p: Prompts, digit: number, dt: num
   const distance = (e: Enemy) => Math.hypot(e.x - s.player.x, e.y - s.player.y);
   const near = s.enemies.filter((e) => e.kind !== 'jonkler' && !e.enraged && e.stunned <= 0).sort((a, b) => distance(a) - distance(b));
   if (!near.length) return;
-  const e = pick(near.slice(0, 3));
+  const e = pickWith(s.rng.prompts, near.slice(0, 3));
   const limit = MODES[s.mode].promptLimit;
-  const question = pick(QUESTIONS);
+  const question = pickWith(s.rng.prompts, QUESTIONS);
   s.approval = { enemyId: e.id, question, left: limit, limit, age: 0 };
   p.lock = DIGIT_LOCK;
   p.warned = 0;

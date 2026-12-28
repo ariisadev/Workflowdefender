@@ -3,19 +3,22 @@ import { unlockPirateGold } from './knives.ts';
 import {
   calmJonkler, JONKLER_DEATH, JONKLER_INTRO, JONKLER_LINES, JONKLER_SPAWN, jonklerLoot, newJonkler, nextJonkler, updateJonkler, type Jonkler,
 } from './jonkler.ts';
-import { lowAt, newHazards, rayHazard, updateHazards, type HazardHooks } from './hazards.ts';
+import { lowAt, newHazards, rayHazard, triggerCompactors, updateHazards, type HazardHooks } from './hazards.ts';
 import { newArena, refill, updateSandbox, wander, type Sandbox } from './sandbox.ts';
 // Pure simulation: no DOM, audio or rendering. Sounds are queued as names in s.sfx.
 import type {
-  Ammo, Enemy, EnemyKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
+  Ammo, ChallengeKind, Enemy, EnemyKind, EscalationKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
 } from './types.ts';
 import {
-  ACCURACY, COMBAT, ENEMIES, INSPECT_TIME, JONKLER, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, USE_REACH, WALL_HEIGHT,
-  WEAPONS, WEAPON_ORDER,
+  ACCURACY, COMBAT, COURSE, ENEMIES, ESCALATE, INSPECT_TIME, JONKLER, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, SIDESTEP, SLAM,
+  STEP, USE_REACH, WALL_HEIGHT, WEAPONS, WEAPON_ORDER,
 } from './config.ts';
 import { ammoKind, hasAmmo, heldList, isFirearm, selectable, SLOT, SLOT_KEYS } from './inventory.ts';
-import { addHazards, castRay, clearPath, isWall, makeMap, moveCircle, randomSeed } from './map.ts';
+import { addHazards, castRay, clearPath, computeFlow, isWall, makeMap, moveCircle, randomSeed } from './map.ts';
 import { hitTop, movePlayer } from './movement.ts';
+import { BOSS_STAGES, failChallenge, invalidate, newCourse, tickChallenge, updateChallenge } from './challenge.ts';
+import { ESCALATIONS, nextEscalation } from './survival.ts';
+import { betweenWith, newStreams, pickWith } from './rng.ts';
 import { newPrompts, say, updateApprovals, type Prompts } from './approvals.ts';
 import { COMBO_LINES, DEATH_LINES, DIALOGUE, EVENTS, PANIC_LINES, PIRATE_DIALOGUE } from './content.ts';
 
@@ -50,7 +53,7 @@ const DANGER_RISE = 12;
 const DANGER_FALL = 2; // until back under the normal cap
 const DANGER_SCORE = 5;
 
-type Attack = 'melee' | 'leap' | 'shot' | 'summon';
+type Attack = 'melee' | 'leap' | 'shot' | 'summon' | 'slam';
 
 /** Per-enemy state the renderer does not need. */
 interface Brain {
@@ -62,6 +65,8 @@ interface Brain {
   kx: number; ky: number;
   /** Seconds until a leap, shot or summon is allowed. */
   special: number;
+  /** Seconds until a Sonnet may hop aside again. */
+  dodge: number;
   /** Set on the Jonkler only; he uses this instead of `attack` and `special`. */
   boss?: Jonkler;
 }
@@ -79,6 +84,17 @@ interface Hidden {
   pirateUntil: number;
   /** Ordinary kills until the Jonkler is due. */
   jonklerIn: number;
+  /** Escalations not seen yet, and whether the next event is one. */
+  bag: EscalationKind[];
+  escalate: boolean;
+  /** MERGE CONFLICT: the two branches, and seconds left for the second once the first is gone. */
+  branches: Enemy[];
+  mergeIn: number;
+  /** Boss rush: subagents still to be placed, and the pause before the next stage. */
+  queue: EnemyKind[];
+  rest: number;
+  /** Kills since the combo last lapsed. */
+  chain: number;
   nextId: number;
   recent: string[];
   /** MAXIMUM PRODUCTIVITY has been announced this game. */
@@ -92,20 +108,29 @@ interface Hidden {
   emergency: number;
   respawns: { item: Pickup; left: number }[];
   brains: WeakMap<Enemy, Brain>;
+  /** The encounters stream, looked up on every roll. */
+  rand: () => number;
 }
 
 const hidden = new WeakMap<GameState, Hidden>();
 
-const pick = <T>(list: readonly T[]): T => list[(Math.random() * list.length) | 0];
-const between = (a: number, b: number) => a + Math.random() * (b - a);
+/** Cosmetic randomness only. Anything that changes play draws from s.rng. */
+const pick = <T>(list: readonly T[]): T => pickWith(Math.random, list);
+const between = (a: number, b: number) => betweenWith(Math.random, a, b);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const hasPower = (s: GameState, kind: PowerKind) => s.powers.some((p) => p.kind === kind);
 
-export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean; sandbox?: true | Sandbox }): GameState {
+export function newGame(opts: {
+  mode: ModeKind; seed: string; reduced: boolean; sandbox?: true | Sandbox; challenge?: ChallengeKind;
+}): GameState {
   const arena = opts.sandbox ? newArena(opts.sandbox === true ? undefined : opts.sandbox) : null;
-  const map = arena?.map ?? makeMap(opts.seed || randomSeed());
+  const map = arena?.map ?? makeMap(opts.seed || randomSeed(), !!opts.challenge);
   const hazards = arena?.hazards ?? newHazards(map, addHazards(map));
+  const rng = newStreams(map.seed);
+  const course = opts.challenge && !arena ? newCourse(opts.challenge, map, hazards, rng) : null;
   const s: GameState = {
+    challenge: course?.challenge ?? null, event: null, rng, attack: null, hitMarker: null,
+    stats: { shots: 0, hits: 0, knifeKills: 0, bestCombo: 0, topSpeed: 0, tokens: 0 },
     mode: opts.mode, map, hazards, sandbox: arena?.sandbox ?? null,
     player: {
       x: map.start.x, y: map.start.y, z: 0, vx: 0, vy: 0, vz: 0, angle: map.start.angle, pitch: 0,
@@ -123,12 +148,20 @@ export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean; 
   };
   const sites = Math.round(map.items.length * Math.min(1, 0.7 * MODES[opts.mode].supplies));
   s.pickups = map.items.slice(0, sites).map((item) => ({ ...item, age: 0, fixed: true }));
-  hidden.set(s, {
+  const h: Hidden = {
     flow: new Int32Array(map.w * map.h), cell: -1, cut: new Int32Array(map.w * map.h), cutCell: -1,
-    freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, pirateUntil: 0, jonklerIn: JONKLER.firstKills, nextId: 1, recent: [], maxed: false,
+    freeze: 0, spawnIn: 0.4, eventIn: betweenWith(rng.hazards, 20, 30), chatIn: 1, pirateUntil: 0, jonklerIn: JONKLER.firstKills, nextId: 1, recent: [], maxed: false,
     prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
-    respawns: [], brains: new WeakMap(),
-  });
+    respawns: [], brains: new WeakMap(), rand: () => s.rng.encounters(),
+    bag: [], escalate: true, branches: [], mergeIn: 0, queue: [], rest: 0, chain: 0,
+  };
+  hidden.set(s, h);
+  for (const { kind, x, y, required } of course?.guards ?? []) {
+    const e = addEnemy(s, h, kind, x, y);
+    if (e) Object.assign(e, { required, asleep: true });
+  }
+  if (course) s.pickups.push(...course.tokens);
+  if (course?.challenge.objective === 'boss') h.queue = [...BOSS_STAGES[0]];
   return s;
 }
 
@@ -171,7 +204,7 @@ function speak(s: GameState, h: Hidden, e: Enemy): void {
 
 const findJonkler = (s: GameState) => s.enemies.find((e) => e.kind === 'jonkler');
 
-function addEnemy(s: GameState, h: Hidden, kind: EnemyKind, x: number, y: number): void {
+function addEnemy(s: GameState, h: Hidden, kind: EnemyKind, x: number, y: number): Enemy | undefined {
   if (kind === 'jonkler' && findJonkler(s)) return; // one at a time, whoever asks
   const hue = (ENEMIES[kind].hue + between(-25, 25) + 360) % 360;
   const e: Enemy = {
@@ -182,14 +215,16 @@ function addEnemy(s: GameState, h: Hidden, kind: EnemyKind, x: number, y: number
   if (kind === 'jonkler') {
     s.banner = { text: JONKLER_SPAWN, age: 0, hold: true };
     s.sfx.push('jonkler-spawn');
-    return say(s, e, JONKLER_INTRO);
+    say(s, e, JONKLER_INTRO);
+    return e;
   }
   if (bubbles(s) < MAX_BUBBLES && Math.random() < 0.4) speak(s, h, e);
+  return e;
 }
 
 /** Reachable, far away, and not in plain sight nearby. */
-function spawn(s: GameState, h: Hidden, kind?: EnemyKind): void {
-  const { map, player: p } = s;
+function spawn(s: GameState, h: Hidden, kind?: EnemyKind): Enemy | undefined {
+  const { map, player: p } = s, rand = s.rng.encounters;
   const cells: [number, number, number][] = [];
   h.flow.forEach((d, i) => {
     const x = (i % map.w) + 0.5, y = Math.floor(i / map.w) + 0.5;
@@ -197,15 +232,16 @@ function spawn(s: GameState, h: Hidden, kind?: EnemyKind): void {
     if (d >= 0 && far >= COMBAT.spawnDist) cells.push([x, y, far]);
   });
   for (let i = 0; i < 30 && cells.length; i++) {
-    const [x, y, far] = pick(cells);
+    const [x, y, far] = pickWith(rand, cells);
     if (far < COMBAT.spawnSightDist && clearPath(map, p.x, p.y, x, y)) continue;
-    const roll = Math.random();
+    const roll = rand();
     const opus = Math.min(0.2, 0.05 * (s.level - 1));
     const sonnet = Math.min(0.4, 0.22 + 0.04 * (s.level - 1));
-    addEnemy(s, h, kind ?? (roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku'), x, y);
-    return;
+    return addEnemy(s, h, kind ?? (roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku'), x, y);
   }
 }
+
+const active = (s: GameState, kind: EscalationKind) => s.event?.phase === 'active' && s.event.kind === kind;
 
 const aliveCap = (s: GameState) => Math.min(COMBAT.aliveMax,
   Math.round((COMBAT.aliveStart + COMBAT.alivePerLevel * (s.level - 1)) * MODES[s.mode].spawn));
@@ -213,7 +249,7 @@ const aliveCap = (s: GameState) => Math.min(COMBAT.aliveMax,
 function director(s: GameState, h: Hidden, dt: number): void {
   if (h.jonklerIn <= 0 && s.enemies.length < HARD_CAP) {
     spawn(s, h, 'jonkler'); // finds no spot now and then: tried again next frame
-    if (findJonkler(s)) h.jonklerIn = nextJonkler();
+    if (findJonkler(s)) h.jonklerIn = nextJonkler(s.rng.encounters);
   }
   if ((h.spawnIn -= dt) > 0) return;
   const spawnRate = MODES[s.mode].spawn;
@@ -229,27 +265,45 @@ function director(s: GameState, h: Hidden, dt: number): void {
     h.spawnIn *= 0.65;
     wanted += 2;
   }
-  const cap = Math.min(HARD_CAP, aliveCap(s) + (danger ? 5 : 0));
+  const overflow = active(s, 'overflow');
+  if (overflow) h.spawnIn *= ESCALATE.overflow.spawnEvery;
+  const cap = Math.min(HARD_CAP, aliveCap(s) + (danger ? 5 : 0) + (overflow ? ESCALATE.overflow.extraAlive : 0));
   for (let i = 0; i < wanted && s.enemies.length < cap; i++) spawn(s, h);
+}
+
+/** Boss rush: one stage at a time, with a breather in between. */
+function bossStages(s: GameState, h: Hidden, dt: number): void {
+  const c = s.challenge!;
+  if (h.rest > 0) { h.rest -= dt; return; }
+  if (h.queue.length) {
+    const e = spawn(s, h, h.queue[0]); // finds no spot now and then: tried again next step
+    if (e) { e.required = true; h.queue.shift(); }
+  } else if (!s.enemies.some((e) => e.required) && c.progress < c.target) {
+    c.progress++;
+    h.queue = [...BOSS_STAGES[c.progress] ?? []];
+    h.rest = COURSE.rest;
+  }
 }
 
 // ---------- purging ----------
 
-function dropLoot(s: GameState, e: Enemy): void {
-  const supplies = MODES[s.mode].supplies;
+function dropLoot(s: GameState, e: Enemy, melee: boolean): void {
+  const supplies = MODES[s.mode].supplies, rand = s.rng.drops;
   const drop = (kind: PickupKind) => s.pickups.push({ kind, x: e.x, y: e.y, age: 0, fixed: false });
   if (e.kind === 'jonkler') jonklerLoot(s).forEach((kind, i, all) => { // a small circle, inside where he stood
     const a = (i / all.length) * Math.PI * 2;
     s.pickups.push({ kind, x: e.x + Math.cos(a) * 0.3, y: e.y + Math.sin(a) * 0.3, age: 0, fixed: false });
   });
+  // Changes nothing but looks, and must not be farmable by replaying a lucky seed: not a seeded roll.
   if (!s.sandbox && Math.random() < PIRATE_DROP_CHANCE) drop('pirate');
-  else if (e.kind === 'jonkler') return; // ordinary loot is for ordinary subagents
-  else if (s.level >= 2 && Math.random() < COMBAT.dropDangerous) drop('dangerous');
-  else if (e.kind === 'opus' && Math.random() < COMBAT.dropWeapon * supplies) drop(pick(WEAPON_ORDER.slice(1)));
-  else if (Math.random() < COMBAT.dropPower * supplies) {
-    const roll = Math.random();
+  if (e.kind === 'jonkler') return; // ordinary loot is for ordinary subagents
+  if (active(s, 'tokenShortage')) { if (melee) drop('ammo'); }
+  else if (s.level >= 2 && rand() < COMBAT.dropDangerous) drop('dangerous');
+  else if (e.kind === 'opus' && rand() < COMBAT.dropWeapon * supplies) drop(pickWith(rand, WEAPON_ORDER.slice(1)));
+  else if (rand() < COMBAT.dropPower * supplies) {
+    const roll = rand();
     drop(roll < 0.5 ? 'tokens' : roll < 0.8 ? 'fastmode' : 'sudo');
-  } else if (e.kind === 'opus' || Math.random() < COMBAT.dropAmmo * supplies) drop('ammo');
+  } else if (e.kind === 'opus' || rand() < COMBAT.dropAmmo * supplies) drop('ammo');
 }
 
 function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
@@ -257,9 +311,14 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
   const stepped = s.comboTime > 0;
   s.multiplier = stepped ? Math.min(MAX_MULTIPLIER, s.multiplier + 1) : 1;
   s.comboTime = COMBO_TIME;
+  h.chain = stepped ? h.chain + 1 : 1;
+  s.stats.bestCombo = Math.max(s.stats.bestCombo, h.chain);
+  if (melee) s.stats.knifeKills++;
+  s.hitMarker = { kind: 'kill', age: 0 };
   const m = s.multiplier;
   const danger = hasPower(s, 'dangerous');
-  const points = Math.round(ENEMIES[e.kind].value * m * (danger ? DANGER_SCORE : 1) * MODES[s.mode].score);
+  const points = Math.round(ENEMIES[e.kind].value * m * (danger ? DANGER_SCORE : 1)
+    * (active(s, 'overflow') ? ESCALATE.overflow.score : 1) * MODES[s.mode].score);
   s.score += points;
   s.kills++;
   // The count to the next Jonkler starts once the last one is gone.
@@ -269,8 +328,10 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
     const fixed = m === MAX_MULTIPLIER && h.maxed ? undefined : COMBO_BANNERS[m];
     if (announce(s, `${m}X ${fixed ?? pick(COMBO_LINES)}`) && m === MAX_MULTIPLIER) h.maxed = true;
   }
+  // Kills made in the air or on a slide are worth two boosts.
   s.boosts.push(BOOST_TIME);
-  if (s.boosts.length > MAX_BOOSTS) s.boosts.shift();
+  if (!s.player.grounded || s.player.sliding) s.boosts.push(BOOST_TIME);
+  s.boosts.splice(0, Math.max(0, s.boosts.length - MAX_BOOSTS));
   const z = e.z + ENEMIES[e.kind].height / 2;
   const count = s.reduced ? 18 : Math.round((50 + 7.5 * (m - 1)) * (danger ? 1.5 : 1));
   burst(s, e.x, e.y, z, count, e.hue, 180, 1.8 + 0.15 * (m - 1));
@@ -283,7 +344,8 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
     s.player.hp = Math.min(s.player.maxHp, s.player.hp + KNIFE.heal);
     s.popups.push({ x: e.x, y: e.y, z: e.z + ENEMIES[e.kind].height + 0.2, text: `+${KNIFE.heal} HP`, age: 0 });
   }
-  dropLoot(s, e);
+  dropLoot(s, e, melee);
+  if (active(s, 'toolLoop') && (e.kind === 'sonnet' || e.kind === 'opus')) addEnemy(s, h, 'haiku', e.x, e.y);
 }
 
 // ---------- weapons ----------
@@ -291,12 +353,34 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
 /** Share of a weapon's knockback this enemy feels. */
 const push = (e: Enemy) => e.kind === 'jonkler' ? JONKLER.knockback : e.kind === 'opus' ? 1 / 3 : 1;
 
+/** Damage, a shove and the reaction to it. Returns true if that was the end. */
+function wound(s: GameState, h: Hidden, e: Enemy, damage: number, dx: number, dy: number, shove: number, kind: 'hit' | 'crit'): boolean {
+  const b = brain(h, e);
+  e.hp -= damage;
+  e.hurt = 0.12;
+  e.asleep = false;
+  b.kx += dx * shove * push(e);
+  b.ky += dy * shove * push(e);
+  if (s.hitMarker?.age !== 0 || s.hitMarker.kind === 'hit') s.hitMarker = { kind, age: 0 }; // the best of a blast
+  if (e.kind === 'haiku' && e.windup > 0) { // a hit knocks a Haiku out of its attack
+    e.windup = 0;
+    b.special = Math.max(b.special, 1);
+  } else if (e.kind === 'sonnet' && b.dodge <= 0 && e.windup <= 0 && e.stunned <= 0 && e.hp > 0) {
+    const side = s.rng.encounters() < 0.5 ? -1 : 1;
+    b.dodge = SIDESTEP.every;
+    b.kx -= dy * side * SIDESTEP.speed;
+    b.ky += dx * side * SIDESTEP.speed;
+  }
+  return e.hp <= 0;
+}
+
 /** Bring `kind` up, playing its equip animation. */
 function draw(s: GameState, kind: HeldKind): void {
   s.weapon = kind;
   s.reload = null;
   s.raising = 1;
   s.inspect = 0;
+  s.attack = null;
   s.sfx.push('switch');
 }
 
@@ -327,8 +411,8 @@ function tickReload(s: GameState, dt: number): void {
   }
 }
 
-/** One bullet or pellet: a true 3D ray against enemy cylinders, walls, floor and ceiling. */
-function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch: number): void {
+/** One bullet or pellet: a true 3D ray against enemy cylinders, walls, floor and ceiling. Returns true if it hit anyone. */
+function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch: number): boolean {
   const { map, player: p } = s;
   const w = WEAPONS[kind];
   const sudo = hasPower(s, 'sudo');
@@ -354,24 +438,27 @@ function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch:
 
   if (!hits.length) {
     const d = Math.max(0, stop - 0.03);
-    const count = s.reduced || w.pellets > 1 || hasPower(s, 'dangerous') ? 2 : 7;
+    // Heavier rounds knock more out of the wall.
+    const count = s.reduced || w.pellets > 1 || hasPower(s, 'dangerous') ? 2 : 3 + Math.round(w.damage / 8);
     burst(s, p.x + dx * d, p.y + dy * d, clamp(eye + slope * d, 0, WALL_HEIGHT), count, 45, 15, 0.7);
-    return;
+    return false;
   }
   for (const { e, t, head } of sudo ? hits : hits.slice(0, 1 + w.pierce)) {
     const [near, far] = w.falloff;
     const falloff = 1 - 0.75 * clamp((t - near) / (far - near), 0, 1);
-    e.hp -= sudo ? 9999 : w.damage * (hasPower(s, 'dangerous') ? 1.65 : 1) * falloff * (head ? w.crit : 1);
-    e.hurt = 0.12;
-    const b = brain(h, e);
-    const shove = w.knockback * push(e) / Math.sqrt(w.pellets);
-    b.kx += dx * shove;
-    b.ky += dy * shove;
+    const damage = sudo ? 9999 : w.damage * (hasPower(s, 'dangerous') ? 1.65 : 1) * falloff * (head ? w.crit : 1);
+    const dead = wound(s, h, e, damage, dx, dy, w.knockback / Math.sqrt(w.pellets), head ? 'crit' : 'hit');
     const sound = head ? 'crit' : 'hit';
     if (!s.sfx.includes(sound)) s.sfx.push(sound);
-    if (e.hp <= 0) purge(s, h, e);
+    if (dead) purge(s, h, e);
     else burst(s, e.x, e.y, clamp(eye + slope * t, e.z, e.z + ENEMIES[e.kind].height), s.reduced || w.pellets > 1 ? 3 : 9, e.hue, 20, 1);
   }
+  return true;
+}
+
+/** Lets the viewmodel follow the attack that just set s.shotCooldown. */
+function strikeTimer(s: GameState): void {
+  s.attack = { age: 0, total: s.shotCooldown, count: (s.attack?.count ?? 0) + 1 };
 }
 
 /** One swing at the nearest subagent in front, within reach and not behind a wall. */
@@ -379,6 +466,7 @@ function stab(s: GameState, h: Hidden): void {
   const p = s.player;
   s.shotCooldown = KNIFE.delay * (hasPower(s, 'dangerous') ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1);
   s.recoil = KNIFE.kick;
+  strikeTimer(s);
   s.sfx.push('swing');
   const dist = (e: Enemy) => Math.hypot(e.x - p.x, e.y - p.y) - ENEMIES[e.kind].radius;
   const [e] = s.enemies.filter((e) => {
@@ -387,13 +475,11 @@ function stab(s: GameState, h: Hidden): void {
       && p.z < e.z + ENEMIES[e.kind].height && clearPath(s.map, p.x, p.y, e.x, e.y);
   }).sort((a, b) => dist(a) - dist(b));
   if (!e) return;
-  e.hp -= hasPower(s, 'sudo') ? 9999 : KNIFE.damage;
-  e.hurt = 0.12;
-  const b = brain(h, e), shove = KNIFE.knockback * push(e);
-  b.kx += Math.cos(p.angle) * shove;
-  b.ky += Math.sin(p.angle) * shove;
+  // Running in at speed hits harder.
+  const damage = hasPower(s, 'sudo') ? 9999 : KNIFE.damage * (1 + KNIFE.momentum * clamp(p.speed - 1, 0, 1));
+  const dead = wound(s, h, e, damage, Math.cos(p.angle), Math.sin(p.angle), KNIFE.knockback, 'hit');
   s.sfx.push('stab');
-  if (e.hp <= 0) purge(s, h, e, true);
+  if (dead) purge(s, h, e, true);
   else burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height / 2, s.reduced ? 3 : 9, e.hue, 20, 1);
 }
 
@@ -401,15 +487,20 @@ function shoot(s: GameState, h: Hidden, kind: FirearmKind): void {
   const w = WEAPONS[kind], p = s.player;
   const danger = hasPower(s, 'dangerous');
   if (!danger) s.arsenal[kind]!.mag--;
-  s.shotCooldown = w.delay * (danger ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1);
+  s.shotCooldown = w.delay * (danger ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1)
+    * (active(s, 'rateLimit') && !danger ? ESCALATE.rateLimit.fireDelay : 1);
+  strikeTimer(s);
   s.recoil = w.kick;
   s.flash = 0.06;
   s.sfx.push(`fire-${kind}`);
-  const cone = s.cone;
+  const cone = s.cone, rand = s.rng.spread;
+  let hit = false;
   for (let i = 0; i < w.pellets; i++) {
-    const r = Math.sqrt(Math.random()) * cone, a = Math.random() * Math.PI * 2;
-    fireRay(s, h, kind, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a));
+    const r = Math.sqrt(rand()) * cone, a = rand() * Math.PI * 2;
+    if (fireRay(s, h, kind, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a))) hit = true;
   }
+  s.stats.shots++;
+  if (hit) s.stats.hits++;
   h.bloom = Math.min(MAX_BLOOM, h.bloom + w.bloom);
   const before = p.pitch;
   p.pitch = Math.min(MOVE.maxPitch, p.pitch + w.climb);
@@ -556,7 +647,13 @@ function addReserve(s: GameState, kind: FirearmKind, rounds: number): boolean {
   return true;
 }
 
+/** For tools outside the simulation (sandbox panel, debug keys): a speedrun does not survive it. */
 export function activatePower(s: GameState, kind: PowerKind): void {
+  invalidate(s, 'debug power-up');
+  grantPower(s, kind);
+}
+
+function grantPower(s: GameState, kind: PowerKind): void {
   const p = s.player;
   if (kind === 'tokens') {
     p.hp = Math.min(p.maxHp, p.hp + 25);
@@ -588,7 +685,8 @@ function take(s: GameState, kind: PickupKind): boolean {
   }
   if (kind === 'tokens' && s.player.hp >= s.player.maxHp) return false;
   if (kind === 'tokens' || kind === 'fastmode' || kind === 'sudo' || kind === 'dangerous') {
-    activatePower(s, kind);
+    grantPower(s, kind);
+    if (kind === 'tokens') s.stats.tokens++;
     return true;
   }
   if (kind === 'ammo') {
@@ -619,6 +717,14 @@ function updatePickups(s: GameState, h: Hidden, dt: number): void {
   s.pickups = s.pickups.filter((item) => {
     item.age += dt;
     const near = Math.hypot(item.x - p.x, item.y - p.y) <= MOVE.radius + 0.3;
+    if (item.objective) {
+      if (!near) return true;
+      s.challenge!.progress++;
+      s.stats.tokens++;
+      s.sfx.push('pickup');
+      s.popups.push({ x: item.x, y: item.y, z: 0.6, text: `${s.challenge!.progress}/${s.challenge!.target}`, age: 0 });
+      return false;
+    }
     if (!near || item.ammo || !take(s, item.kind)) return item.fixed || !!item.ammo || item.age < PICKUP_LIFE;
     if (item.fixed) h.respawns.push({ item, left: MODES[s.mode].respawn });
     return false;
@@ -627,29 +733,11 @@ function updatePickups(s: GameState, h: Hidden, dt: number): void {
 
 // ---------- enemies ----------
 
-function computeFlow(m: GameMap, flow: Int32Array, start: number): void {
-  flow.fill(-1);
-  flow[start] = 0;
-  const queue = [start];
-  for (let i = 0; i < queue.length; i++) {
-    const c = queue[i];
-    // The border is always wall, so these offsets never wrap.
-    for (const n of [c + 1, c - 1, c + m.w, c - m.w]) {
-      if (flow[n] === -1 && !m.walls[n]) {
-        flow[n] = flow[c] + 1;
-        queue.push(n);
-      }
-    }
-  }
-}
-
-
-
 function brain(h: Hidden, e: Enemy): Brain {
   let b = h.brains.get(e);
   if (!b) {
-    b = { attack: 'melee', vx: 0, vy: 0, vz: 0, leaping: false, kx: 0, ky: 0, special: between(0.5, 2) };
-    if (e.kind === 'jonkler') b.boss = newJonkler();
+    b = { attack: 'melee', vx: 0, vy: 0, vz: 0, leaping: false, kx: 0, ky: 0, special: betweenWith(h.rand, 0.5, 2), dodge: 0 };
+    if (e.kind === 'jonkler') b.boss = newJonkler(h.rand);
     h.brains.set(e, b);
   }
   return b;
@@ -720,7 +808,20 @@ function strike(s: GameState, h: Hidden, e: Enemy, b: Brain): void {
     b.vz = (MOVE.gravity * air) / 2;
     b.leaping = true;
   } else if (b.attack === 'shot') fireShot(s, e);
+  else if (b.attack === 'slam') {
+    s.rings.push({ x: e.x, y: e.y, age: 0 });
+    s.sfx.push('compactor-slam');
+    if (d < SLAM.reach && p.z - e.z < COMBAT.jumpClear && clearPath(s.map, e.x, e.y, p.x, p.y)) hurtPlayer(s, e, k.damage * SLAM.damage);
+  }
   else summon(s, h, e);
+}
+
+/** Close along the corridors, or in plain view. */
+function awake(s: GameState, h: Hidden, e: Enemy): boolean {
+  const { map, player: p } = s;
+  const steps = h.flow[Math.floor(e.y) * map.w + Math.floor(e.x)];
+  return (steps >= 0 && steps <= COURSE.wakeSteps)
+    || (Math.hypot(e.x - p.x, e.y - p.y) < COURSE.see && clearPath(map, e.x, e.y, p.x, p.y));
 }
 
 function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
@@ -735,7 +836,8 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
     b.ky = Math.abs(b.ky) < 0.05 ? 0 : b.ky * drag;
   }
 
-  const rate = aggression(s) * (e.enraged ? 1 + (RAGE.speed - 1) * mode.ragePenalty : 1);
+  if (e.asleep && (e.enraged || awake(s, h, e))) e.asleep = false;
+  const rate = aggression(s) * (active(s, 'rateLimit') ? ESCALATE.rateLimit.enemies : 1) * (e.enraged ? 1 + (RAGE.speed - 1) * mode.ragePenalty : 1);
   e.stunned = Math.max(0, e.stunned - dt);
   const idle = h.freeze > 0 || e.stunned > 0;
 
@@ -759,6 +861,7 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
 
   e.cooldown = Math.max(0, e.cooldown - dt * rate);
   b.special = Math.max(0, b.special - dt * rate);
+  b.dodge = Math.max(0, b.dodge - dt);
   if (e.windup > 0 && !b.boss) {
     // Telegraphing: stand still so the player can read it.
     if ((e.windup -= dt * rate) <= 0) {
@@ -769,7 +872,7 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   }
 
   const dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy);
-  if (s.sandbox && !s.sandbox.hostile) {
+  if (e.asleep || (s.sandbox && !s.sandbox.hostile)) {
     if (b.boss) { calmJonkler(b.boss); e.windup = 0; }
     const [dx, dy] = wander(e, s.time);
     moveCircle(s.hazards.enemyMap, e, dx * k.speed * dt * 0.4, dy * k.speed * dt * 0.4, k.radius);
@@ -792,17 +895,23 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   }
   if (b.special <= 0 && sight) {
     if (e.kind === 'haiku' && d > 1.2 && d < 4.5) {
-      b.special = between(2, 3.5);
+      b.special = betweenWith(h.rand, 2, 3.5);
       return windUp('leap', 0.35);
     }
     if (e.kind === 'sonnet' && d > 2 && d < 12) {
-      b.special = between(2, 3);
-      e.aim = Math.random() < 0.5 ? 'high' : 'low';
+      b.special = betweenWith(h.rand, 2, 3);
+      e.aim = h.rand() < 0.5 ? 'high' : 'low';
       return windUp('shot', 0.75);
+    }
+    if (e.kind === 'opus' && d < SLAM.reach) {
+      b.special = betweenWith(h.rand, ...SLAM.every);
+      e.aim = 'low'; // the renderer's JUMP! warning
+      return windUp('slam', SLAM.windup);
     }
   }
   if (e.kind === 'opus' && b.special <= 0 && d > 3 && s.enemies.length < aliveCap(s)) {
-    b.special = between(8, 12);
+    b.special = betweenWith(h.rand, 8, 12);
+    e.aim = undefined;
     return windUp('summon', 1);
   }
 
@@ -902,6 +1011,8 @@ function ageEffects(s: GameState, dt: number): void {
   s.popups = s.popups.filter((t) => t.age < 1.2);
   for (const f of s.feed) f.age += dt;
   if (s.banner && (s.banner.age += dt) > 2.5) s.banner = null;
+  if (s.attack) s.attack.age += dt;
+  if (s.hitMarker && (s.hitMarker.age += dt) > 0.25) s.hitMarker = null;
   s.recoil = Math.max(0, s.recoil - 6 * dt);
   s.flash = Math.max(0, s.flash - dt);
   s.shake = Math.max(0, s.shake - 3 * dt);
@@ -910,7 +1021,7 @@ function ageEffects(s: GameState, dt: number): void {
 }
 
 function randomEvent(s: GameState, h: Hidden): void {
-  const event = pick(EVENTS);
+  const event = pickWith(s.rng.hazards, EVENTS);
   announce(s, event.text);
   s.sfx.push('event');
   switch (event.effect) {
@@ -927,6 +1038,54 @@ function randomEvent(s: GameState, h: Hidden): void {
   }
 }
 
+/** Survival escalations: a warning, then a few seconds under different rules. */
+function updateEscalation(s: GameState, h: Hidden, dt: number): void {
+  const e = s.event;
+  if (!e) return;
+  e.left -= dt;
+  if (e.phase === 'warning') {
+    if (e.left > 0) return;
+    e.phase = 'active';
+    e.left = e.total = ESCALATIONS[e.kind].time;
+    if (e.kind === 'agentSwarm') {
+      for (let i = 0; i < ESCALATE.swarm.count && s.enemies.length < HARD_CAP; i++) {
+        const q = spawn(s, h, 'haiku');
+        if (q) q.hp *= ESCALATE.swarm.hp;
+      }
+    } else if (e.kind === 'mergeConflict') {
+      h.branches = [];
+      h.mergeIn = ESCALATE.mergeConflict.window;
+      for (let i = 0; i < 2 && s.enemies.length < HARD_CAP; i++) {
+        const q = spawn(s, h, 'sonnet');
+        if (q) h.branches.push(q);
+      }
+      h.branches.forEach((q, i) => say(s, q, i ? '>>>>>>> incoming change' : '<<<<<<< HEAD'));
+    } else if (e.kind === 'usageReset') {
+      for (const k of WEAPON_ORDER) if (s.arsenal[k]) s.arsenal[k].mag = WEAPONS[k].mag;
+      s.reload = null;
+      s.player.hp = Math.min(s.player.maxHp, s.player.hp + ESCALATE.reset.heal);
+      h.freeze = Math.max(h.freeze, ESCALATE.reset.freeze);
+    }
+  }
+  if (e.kind === 'compaction') triggerCompactors(s.hazards); // only wakes the open ones, so this keeps them cycling
+  if (e.kind === 'mergeConflict') {
+    const alive = h.branches.filter((q) => s.enemies.includes(q));
+    if (!alive.length) {
+      if (h.branches.length) {
+        s.score += Math.round(ESCALATE.mergeConflict.score * MODES[s.mode].score);
+        announce(s, 'CONFLICT RESOLVED');
+      }
+      e.left = 0;
+    } else if (e.left <= 0 || (alive.length < h.branches.length && (h.mergeIn -= dt) <= 0)) {
+      for (const q of alive) q.enraged = true;
+      announce(s, 'FORCE PUSHED. THE SURVIVOR IS ANGRY');
+      s.sfx.push('enrage');
+      e.left = 0;
+    }
+  }
+  if (e.left <= 0) s.event = null;
+}
+
 /** Where the player is heading: a few cells along their velocity, stopping at walls. */
 function cutCell(s: GameState): number {
   const { map, player: p } = s;
@@ -938,14 +1097,23 @@ function cutCell(s: GameState): number {
 
 export function update(s: GameState, input: Input, dt: number): void {
   dt = clamp(dt, 0, 0.05);
-  const h = hidden.get(s)!;
+  const h = hidden.get(s)!, run = s.challenge;
+  if (run?.status === 'ready') { // look around for free; the first other input starts the clock
+    if (!(input.forward || input.strafe || input.fire || input.jump || input.slide || input.reload || input.cycle || input.digit
+      || input.use || input.drop || input.inspect || input.knife)) return movePlayer(s.hazards.playerMap, s.player, input, 0, { danger: false, sfx: s.sfx });
+    run.status = 'running';
+  }
   ageEffects(s, dt);
   if (s.over) return;
+  if (run) {
+    if (dt !== STEP) invalidate(s, 'variable time step');
+    tickChallenge(run);
+  }
   const p = s.player;
   s.time += dt;
 
   const level = 1 + Math.floor(s.time / MODES[s.mode].levelTime);
-  if (!s.sandbox && level > s.level) {
+  if (!s.sandbox && !run && level > s.level) {
     s.level = level;
     announce(s, `LEVEL ${level}`);
     s.sfx.push('levelup');
@@ -958,6 +1126,7 @@ export function update(s: GameState, input: Input, dt: number): void {
     ? Math.min(target, p.speedMul + (danger ? DANGER_RISE : SPEED_RISE) * dt)
     : Math.max(target, p.speedMul - (p.speedMul > COMBAT.maxSpeedMul ? DANGER_FALL : SPEED_FALL) * dt);
   movePlayer(s.hazards.playerMap, p, input, dt, { danger, sfx: s.sfx, lowAt: lowAt(s.hazards) });
+  s.stats.topSpeed = Math.max(s.stats.topSpeed, p.speed);
 
   const cell = Math.floor(p.y) * s.map.w + Math.floor(p.x);
   if (cell !== h.cell) computeFlow(s.hazards.nav, h.flow, (h.cell = cell));
@@ -974,7 +1143,8 @@ export function update(s: GameState, input: Input, dt: number): void {
     s.comboTime = s.multiplier > 1 ? COMBO_DECAY_TIME : 0;
   }
 
-  if (!s.sandbox) director(s, h, dt);
+  if (run) { if (run.objective === 'boss') bossStages(s, h, dt); }
+  else if (!s.sandbox) director(s, h, dt);
   h.freeze = Math.max(0, h.freeze - dt);
   moveEnemies(s, h, dt);
   const hooks: HazardHooks = {
@@ -993,11 +1163,16 @@ export function update(s: GameState, input: Input, dt: number): void {
   if (s.sandbox) refill(s);
   if (p.hp <= 0) {
     s.over = true;
+    failChallenge(s);
     s.approval = null;
     s.reload = null;
     s.deathLine = pick(DEATH_LINES);
     s.sfx.push('death');
     return;
+  }
+  if (run) {
+    updateChallenge(s, run);
+    if (s.over) return;
   }
   if (!s.sandbox) updateApprovals(s, h.prompts, input.digit, dt, hasPower(s, 'dangerous'));
 
@@ -1009,9 +1184,15 @@ export function update(s: GameState, input: Input, dt: number): void {
     if (quiet.length && bubbles(s) < MAX_BUBBLES) speak(s, h, pick(quiet.slice(0, 5)));
   }
 
-  h.eventIn -= dt;
-  if (!s.sandbox && h.eventIn <= 0) {
-    h.eventIn = between(20, 30);
-    randomEvent(s, h);
-  }
+  if (s.sandbox || run) return;
+  if (s.event) return updateEscalation(s, h, dt); // the next one waits for this to end
+  if ((h.eventIn -= dt) > 0) return;
+  h.eventIn = betweenWith(s.rng.hazards, 20, 30);
+  // Every other event is an escalation, once the player has found their feet.
+  if (s.level >= 2 && h.escalate) {
+    s.event = nextEscalation(h.bag, s.rng.hazards, s.hazards.slabs.some((q) => q.kind === 'compactor'));
+    s.banner = { text: s.event.label, sub: s.event.hint, age: 0 };
+    s.sfx.push('event');
+  } else randomEvent(s, h);
+  h.escalate = !h.escalate;
 }

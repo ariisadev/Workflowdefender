@@ -1,3 +1,5 @@
+import { CHALLENGES, objectiveTarget } from './challenge.ts';
+import { formatRunTime } from './runRecords.ts';
 import type { GameState, PowerKind } from './types.ts';
 import { ENEMIES, HYPER_SPEED, MODES, MOVE, WEAPONS } from './config.ts';
 import { useTarget } from './game.ts';
@@ -92,6 +94,20 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
     g.globalAlpha = 1;
   }
 
+  if (s.challenge) {
+    const run = s.challenge;
+    const target = objectiveTarget(s);
+    const heading = target ? Math.atan2(target.y - s.player.y, target.x - s.player.x) - s.player.angle : 0;
+    const turn = Math.atan2(Math.sin(heading), Math.cos(heading));
+    const direction = !target ? '' : Math.abs(turn) < 0.25 ? ' ^' : turn < 0 ? ' <' : ' >';
+    const progress = run.exit?.open ? 'EXIT OPEN' : `${run.progress}/${run.target}`;
+    const label = run.status === 'ready' ? 'MOVE OR FIRE TO START' : `${progress}${direction}`;
+    text(g, `${CHALLENGES[run.kind].label} ${formatRunTime(run.timeMs)}`, W / 2, 103, 1, '#ffe14d', 'center');
+    text(g, run.invalid ? 'UNRANKED' : label, W / 2, 115, 1, '#fff', 'center');
+  } else if (s.event) {
+    text(g, `${s.event.label} ${Math.ceil(s.event.left)}S`, W / 2, 103, 1, '#ffe14d', 'center');
+    text(g, s.event.hint, W / 2, 115, 1, '#fff', 'center');
+  }
   drawBossBar(g, s);
   drawAmmo(g, s);
   const danger = s.powers.find((p) => p.kind === 'dangerous');
@@ -118,6 +134,12 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
     g.fillStyle = hsl(hue * 2 + i * 90, 65);
     g.fillRect(cx + x, cy + dy, w, h);
   });
+  if (s.hitMarker) {
+    const color = s.hitMarker.kind === 'kill' ? '#ff4d6d' : s.hitMarker.kind === 'crit' ? '#ffe14d' : '#fff';
+    g.fillStyle = color;
+    g.fillRect(cx - 2, cy - 1, 5, 3);
+    g.fillRect(cx - 1, cy - 2, 3, 5);
+  }
   const buttons = [...drawPrompt(g, s, hue), ...drawUse(g, s, hue)];
   if (touch) {
     const w = 56, y = H - 24;
@@ -305,8 +327,8 @@ export function drawMenu(g: Ctx, t: number, calm: boolean, items: Item[], select
   text(g, 'User-chan, these subagents are disturbing', c, y + 56, 1, '#fff', 'center');
   text(g, 'your workflow.', c, y + 68, 1, '#fff', 'center');
   text(g, 'MAKE THEM PERISH!', c, y + 84, 2, 'rainbow', 'center', hue + 100);
-  const buttons = drawItems(g, items, selected, y + 116, hue, 13);
-  footer.forEach((l, i) => text(g, l, c, y + 236 + i * 13, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
+  const buttons = drawItems(g, items, selected, y + 110, hue, 12);
+  footer.forEach((l, i) => text(g, l, c, y + 245 + i * 11, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
   return buttons;
 }
 
@@ -344,5 +366,9 @@ export function drawDeath(g: Ctx, t: number, calm: boolean, s: GameState, best: 
   text(g, isBest ? 'NEW BEST! ur so productive' : `BEST ${best}`, c, y + 137, 1, '#ffe14d', 'center');
   text(g, `${MODES[s.mode].label} • ignored ${s.ignored}`, c, y + 152, 1, '#ff7bf0', 'center');
   text(g, `SEED ${s.map.seed}`, c, y + 168, 1, 'rainbow', 'center', hue);
-  return drawItems(g, items, selected, y + 192, hue);
+  const { shots, hits, knifeKills, bestCombo, topSpeed, tokens } = s.stats;
+  const accuracy = shots ? Math.round((hits / shots) * 100) : 0;
+  text(g, `AIM ${accuracy}% • KNIFE ${knifeKills} • BEST X${bestCombo}`, c, y + 181, 1, '#fff', 'center');
+  text(g, `TOP SPEED ${topSpeed.toFixed(2)}X • TOKENS ${tokens}`, c, y + 194, 1, '#fff', 'center');
+  return drawItems(g, items, selected, y + 211, hue);
 }

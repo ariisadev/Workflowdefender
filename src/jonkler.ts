@@ -3,6 +3,7 @@ import type { Enemy, GameState, PickupKind } from './types.ts';
 import { COMBAT, ENEMIES, JONKLER, MODES, MOVE, SHOT_HEIGHT } from './config.ts';
 import { moveCircle } from './map.ts';
 import { say } from './approvals.ts';
+import { betweenWith, pickWith } from './rng.ts';
 
 export const JONKLER_SPAWN = 'THE JONKLER HAS ENTERED YOUR CONTEXT WINDOW.';
 export const JONKLER_DEATH = 'JONKLER INCIDENT RESOLVED';
@@ -41,6 +42,8 @@ export interface Jonkler {
   side: number; drift: number; turnIn: number;
   /** Lunge direction, fixed when the lunge starts. */
   dx: number; dy: number;
+  /** Seeded by the game. */
+  rand: () => number;
 }
 
 export interface JonklerEnv {
@@ -57,23 +60,23 @@ export interface JonklerEnv {
   hurtPlayer: () => void;
 }
 
-const pick = <T>(list: readonly T[]): T => list[(Math.random() * list.length) | 0];
-const roll = ([min, max]: readonly [number, number]) => min + Math.random() * (max - min);
+const roll = (rand: () => number, [min, max]: readonly [number, number]) => betweenWith(rand, min, max);
 
 /** Ordinary kills until the next one after the first. */
-export const nextJonkler = (): number => {
+export const nextJonkler = (rand = Math.random): number => {
   const [min, max] = JONKLER.killsBetween;
-  return min + Math.floor(Math.random() * (max - min + 1));
+  return min + Math.floor(rand() * (max - min + 1));
 };
 
-export const newJonkler = (): Jonkler => ({
-  state: 'strafe', left: 0, attack: 'lunge', nextIn: JONKLER.firstAttack, fakeIn: roll(JONKLER.fakeEvery),
+export const newJonkler = (rand = Math.random): Jonkler => ({
+  rand,
+  state: 'strafe', left: 0, attack: 'lunge', nextIn: JONKLER.firstAttack, fakeIn: roll(rand, JONKLER.fakeEvery),
   side: 1, drift: 0, turnIn: 0, dx: 0, dy: 0,
 });
 
 /** Frozen or interrupted: whatever he was doing is off. */
 export function calmJonkler(b: Jonkler): void {
-  if (b.state !== 'strafe') { b.state = 'strafe'; b.nextIn = roll(JONKLER.attackEvery); }
+  if (b.state !== 'strafe') { b.state = 'strafe'; b.nextIn = roll(b.rand, JONKLER.attackEvery); }
 }
 
 function volley(s: GameState, e: Enemy): void {
@@ -123,8 +126,8 @@ export function updateJonkler(s: GameState, e: Enemy, b: Jonkler, dt: number, en
 
   b.fakeIn -= dt;
   if (b.fakeIn <= 0 && !s.approval) { // never talks over a real prompt
-    b.fakeIn = roll(JONKLER.fakeEvery);
-    say(s, e, FAKE_LABEL + pick(FAKE_PROMPTS));
+    b.fakeIn = roll(b.rand, JONKLER.fakeEvery);
+    say(s, e, FAKE_LABEL + pickWith(Math.random, FAKE_PROMPTS));
   }
 
   if (b.state === 'burst') {
@@ -134,14 +137,14 @@ export function updateJonkler(s: GameState, e: Enemy, b: Jonkler, dt: number, en
     if (env.sight && d < JONKLER.lunge.range) options.push('lunge', 'lunge');
     if (env.sight && d > JONKLER.volley.range[0] && d < JONKLER.volley.range[1]) options.push('volley');
     if (env.canSummon) options.push('summon');
-    const next = pick(options);
+    const next = pickWith(b.rand, options);
     if (next === 'burst') {
       b.turnIn = 0;
       go('burst', JONKLER.burst.time);
     } else {
       b.attack = next;
       // The renderer turns aim into its JUMP! / SLIDE! warning. Lunges stay on the floor: jump them.
-      e.aim = next === 'summon' ? undefined : next === 'volley' && Math.random() < 0.5 ? 'high' : 'low';
+      e.aim = next === 'summon' ? undefined : next === 'volley' && b.rand() < 0.5 ? 'high' : 'low';
       go('windup', JONKLER.windup[next]);
       e.windup = b.left;
       return;
@@ -152,9 +155,9 @@ export function updateJonkler(s: GameState, e: Enemy, b: Jonkler, dt: number, en
   if (env.waypoint) [mx, my] = [env.waypoint[0] - e.x, env.waypoint[1] - e.y];
   else {
     if ((b.turnIn -= dt) <= 0) {
-      b.turnIn = roll(JONKLER.turnEvery);
-      b.side = Math.random() < 0.5 ? -1 : 1;
-      b.drift = Math.random() - 0.5;
+      b.turnIn = roll(b.rand, JONKLER.turnEvery);
+      b.side = b.rand() < 0.5 ? -1 : 1;
+      b.drift = b.rand() - 0.5;
     }
     const [near, far] = JONKLER.ring;
     const out = d < near ? -1 : d > far ? 1 : b.drift;
@@ -171,6 +174,6 @@ export function updateJonkler(s: GameState, e: Enemy, b: Jonkler, dt: number, en
 /** What he leaves behind. The Pirate Token keeps its ordinary odds, rolled by the game. */
 export function jonklerLoot(s: GameState): PickupKind[] {
   const loot: PickupKind[] = [...JONKLER.drops];
-  if (Math.random() < Math.min(1, JONKLER.dropDangerous * MODES[s.mode].supplies)) loot.push('dangerous');
+  if (s.rng.drops() < Math.min(1, JONKLER.dropDangerous * MODES[s.mode].supplies)) loot.push('dangerous');
   return loot;
 }

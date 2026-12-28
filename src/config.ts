@@ -2,6 +2,10 @@
 import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
+/** Raise this whenever a change to maps, balance or simulation makes old speedrun times unfair. */
+export const GAME_VERSION = '2';
+/** Seconds per simulation step. Same as the movement substep, so nothing depends on the frame rate. */
+export const STEP = 1 / 240;
 
 export const MOVE = {
   /** Player radius and standing camera height. */
@@ -25,6 +29,8 @@ export const MOVE = {
   /** Holding jump keeps hopping, but only a fresh, well-timed press gains hopBonus. */
   autoHop: true,
   hopBonus: 1.03,
+  /** Share of the speed above a run that a held-jump landing loses. */
+  heldHopLoss: 0.15,
   /** Hard limits as multiples of runSpeed, without and with the legendary power-up. */
   maxHopSpeed: 1.9,
   maxDangerSpeed: 4.6,
@@ -35,6 +41,8 @@ export const MOVE = {
   /** Speed (x run speed) you can always manage while forced to stay low. */
   crawlSpeed: 0.5,
   slideMinSpeed: 0.9,
+  /** Radians per second a slide can be steered, at no cost in speed. */
+  slideSteer: 1.8,
   slideCooldown: 0.8,
   maxPitch: 0.75,
 };
@@ -104,6 +112,8 @@ export const KNIFE = {
   /** From the player to the enemy's edge, and the half-angle of the swing. */
   range: 0.9, arc: 0.7,
   knockback: 3, kick: 0.5,
+  /** Extra damage share at 2x run speed, in proportion from 1x. */
+  momentum: 0.6,
   /** Health for a melee kill. */
   heal: 8,
 };
@@ -149,6 +159,29 @@ export const JONKLER = {
   drops: ['tokens', 'tokens', 'ammo', 'ammo'] as readonly PickupKind[],
   /** Legendary chance, times the mode's supplies. Ordinary kills: COMBAT.dropDangerous. */
   dropDangerous: 0.15,
+};
+
+/** Opus pounds the floor: jump, or stay out of reach. */
+export const SLAM = { windup: 0.8, reach: 3, damage: 0.7, every: [4, 6] as const };
+/** Sonnet hops aside when shot, this often at most (seconds) and this fast. */
+export const SIDESTEP = { every: 2.5, speed: 7 };
+
+/** Survival escalations: seconds of warning, and the numbers behind each effect. */
+export const ESCALATE = {
+  warning: 3,
+  overflow: { spawnEvery: 0.55, extraAlive: 6, score: 2 },
+  rateLimit: { enemies: 0.5, fireDelay: 1.4 },
+  mergeConflict: { window: 5, score: 500 },
+  swarm: { count: 7, hp: 0.5 },
+  reset: { heal: 25, freeze: 2 },
+};
+
+/** Speedrun courses. Subagents sleep until the player is this many steps away, or in sight within `see` cells. */
+export const COURSE = {
+  wakeSteps: 7, see: 8, spawnSteps: 7,
+  tokens: { placed: 10, target: 7 },
+  /** Pause between boss rush stages. */
+  rest: 1.5,
 };
 
 export const RAGE = { speed: 1.45, hp: 1.6, damage: 1.5, /** Permanent, per ignored prompt. */ perIgnored: 0.05 };

@@ -87,8 +87,8 @@ test('a fresh buffered jump preserves momentum and gains speed over a held jump'
     movePlayer(map, fresh, { ...idle, jump: fresh.vz < 0 && fresh.z < 0.2 }, dt, opts);
     movePlayer(map, held, { ...idle, jump: true }, dt, opts);
   }
-  assert.equal(held.speed, 1.5);
-  assert.ok(fresh.speed > held.speed);
+  assert.ok(held.speed < 1.45 && held.speed > 1.35, 'holding the key bleeds some of the excess');
+  assert.ok(fresh.speed > 1.5);
   assert.ok(fresh.z > 0.1 && held.z > 0.1);
 });
 
@@ -251,4 +251,19 @@ test('low passages: walking and jumping are stopped, a slide gets through and ne
     movePlayer(map, p, idle, 0.5, opts);
     assert.ok(!p.sliding);
   }
+});
+
+test('a slide can be steered around a corner without losing extra speed', () => {
+  const map = emptyMap();
+  const slide = (strafe: number) => {
+    const p = player();
+    p.vx = 1.4 * MOVE.runSpeed;
+    movePlayer(map, p, { ...idle, strafe, slide: true }, 0.4, { danger: false, sfx: [] });
+    assert.ok(p.sliding);
+    return p;
+  };
+  const straight = slide(0), carved = slide(1);
+  assert.equal(straight.vy, 0);
+  assert.ok(Math.abs(Math.atan2(carved.vy, carved.vx) - MOVE.slideSteer * 0.4) < 0.02);
+  assert.ok(Math.abs(carved.speed - straight.speed) < 1e-9);
 });

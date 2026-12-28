@@ -1,4 +1,5 @@
-import type { GameMap, PickupKind } from './types.ts';
+import type { GameMap, PickupKind, RoomKind } from './types.ts';
+import { stream } from './rng.ts';
 
 export const isWall = (m: GameMap, x: number, y: number): boolean =>
   x < 0 || y < 0 || x >= m.w || y >= m.h || m.walls[(y | 0) * m.w + (x | 0)];
@@ -70,35 +71,53 @@ export function randomSeed(): string {
   return 'YOLO-' + Array.from(crypto.getRandomValues(new Uint8Array(4)), (n) => alphabet[n % alphabet.length]).join('');
 }
 
+/** Whole numbers, both ends included. */
 function seedRandom(seed: string) {
-  let state = 2166136261;
-  for (const char of seed) state = Math.imul(state ^ char.charCodeAt(0), 16777619);
-  return (min: number, max: number) => {
-    state = (state + 0x6d2b79f5) | 0;
-    let n = Math.imul(state ^ (state >>> 15), state | 1);
-    n ^= n + Math.imul(n ^ (n >>> 7), n | 61);
-    return min + Math.floor(((n ^ (n >>> 14)) >>> 0) / 4294967296 * (max - min + 1));
-  };
+  const rand = stream(seed);
+  return (min: number, max: number) => min + Math.floor(rand() * (max - min + 1));
 }
 
-export function makeMap(seed: string): GameMap {
+/** Walking distance from `start` to every cell, -1 = unreachable. */
+export function computeFlow(m: GameMap, flow: Int32Array, start: number): void {
+  flow.fill(-1);
+  flow[start] = 0;
+  const queue = [start];
+  for (let i = 0; i < queue.length; i++) {
+    const c = queue[i];
+    // The border is always wall, so these offsets never wrap.
+    for (const n of [c + 1, c - 1, c + m.w, c - m.w]) {
+      if (flow[n] === -1 && !m.walls[n]) {
+        flow[n] = flow[c] + 1;
+        queue.push(n);
+      }
+    }
+  }
+}
+
+/** Rooms sit on a grid of 3 columns, `pitch` cells apart. */
+const FULL = { rows: 3, pitch: 13, lead: 7, room: [7, 10], junctions: [1, 2] } as const;
+/** For speedruns: small enough to learn by heart. */
+const COMPACT = { rows: 2, pitch: 10, lead: 5, room: [5, 7], junctions: [0, 1] } as const;
+
+export function makeMap(seed: string, compact = false): GameMap {
   seed = normalizeSeed(seed);
   const rand = seedRandom(seed);
-  const size = 41;
-  const walls = new Array<boolean>(size * size).fill(true);
+  const plan = compact ? COMPACT : FULL;
+  const size = plan.lead * 2 + plan.pitch * 2 + 1, tall = plan.lead * 2 + plan.pitch * (plan.rows - 1) + 1;
+  const walls = new Array<boolean>(size * tall).fill(true);
   const at = (x: number, y: number) => y * size + x;
   const carve = (left: number, top: number, right: number, bottom: number) => {
-    for (let y = Math.max(1, top); y <= Math.min(size - 2, bottom); y++)
+    for (let y = Math.max(1, top); y <= Math.min(tall - 2, bottom); y++)
       for (let x = Math.max(1, left); x <= Math.min(size - 2, right); x++) walls[at(x, y)] = false;
   };
-  const rooms = Array.from({ length: 9 }, (_, i) => ({
-    x: 7 + (i % 3) * 13 + rand(-1, 1), y: 7 + Math.floor(i / 3) * 13 + rand(-1, 1),
-    width: rand(7, 10), height: rand(7, 10), priority: rand(0, 9999),
+  const rooms = Array.from({ length: plan.rows * 3 }, (_, i) => ({
+    x: plan.lead + (i % 3) * plan.pitch + rand(-1, 1), y: plan.lead + Math.floor(i / 3) * plan.pitch + rand(-1, 1),
+    width: rand(plan.room[0], plan.room[1]), height: rand(plan.room[0], plan.room[1]), priority: rand(0, 9999),
   }));
-  const junctions = new Set([...rooms].sort((a, b) => a.priority - b.priority).slice(0, rand(1, 2)));
-  const startRooms = rooms.filter((room, i) => i !== 4 && !junctions.has(room));
+  const junctions = new Set([...rooms].sort((a, b) => a.priority - b.priority).slice(0, rand(plan.junctions[0], plan.junctions[1])));
+  const startRooms = rooms.filter((room, i) => (compact ? i % 3 !== 1 : i !== 4) && !junctions.has(room));
   const origin = startRooms[rand(0, startRooms.length - 1)];
-  const map: GameMap = { w: size, h: size, walls, seed, start: { x: origin.x + 0.5, y: origin.y + 0.5, angle: 0 }, items: [] };
+  const map: GameMap = { w: size, h: tall, walls, seed, start: { x: origin.x + 0.5, y: origin.y + 0.5, angle: 0 }, items: [], rooms: [] };
 
   for (const room of rooms) {
     const { x, y, width, height } = room;
@@ -113,7 +132,7 @@ export function makeMap(seed: string): GameMap {
   const edges: { a: number; b: number; priority: number }[] = [];
   for (let i = 0; i < rooms.length; i++) {
     if (i % 3 !== 2) edges.push({ a: i, b: i + 1, priority: rand(0, 9999) });
-    if (i < 6) edges.push({ a: i, b: i + 3, priority: rand(0, 9999) });
+    if (i + 3 < rooms.length) edges.push({ a: i, b: i + 3, priority: rand(0, 9999) });
   }
   edges.sort((a, b) => a.priority - b.priority);
   const groups = rooms.map((_, i) => i);
@@ -151,18 +170,36 @@ export function makeMap(seed: string): GameMap {
   }
 
   const alcoves: number[] = [];
-  for (const i of [rand(0, 2), rand(6, 8)]) {
+  for (const i of [rand(0, 2), rooms.length - 1 - rand(0, 2)]) {
     const { x, y } = rooms[i];
-    const end = i < 3 ? 1 : size - 2;
+    const end = i < 3 ? 1 : tall - 2;
     const side = x + rand(-1, 1);
     carve(side - 1, Math.min(y, end), side, Math.max(y, end));
     alcoves.push(at(side, end));
   }
 
-  for (const room of rooms) {
-    if (room !== origin && !junctions.has(room) && room.width >= 8 && room.height >= 8)
-      walls[at(room.x + rand(-1, 1), room.y + rand(-1, 1))] = true;
-  }
+  // What stands inside each room. Two cells along its walls stay open, so nothing here can cut a route.
+  const tint = rand(0, 359);
+  rooms.forEach((room, i) => {
+    const { width: w, height: h } = room, x = room.x - (w >> 1), y = room.y - (h >> 1);
+    if (junctions.has(room)) return;
+    const fits: RoomKind[] = ['ring', 'lanes', 'supply'];
+    if (w >= 8 && h >= 8) fits.push('arena', 'arena');
+    const kind = room === origin ? 'plain' : fits[rand(0, fits.length - 1)];
+    const block = (bx: number, by: number, bw: number, bh: number) => {
+      for (let cy = by; cy < by + bh; cy++) walls.fill(true, at(bx, cy), at(bx + bw, cy));
+    };
+    if (kind === 'arena') { // open floor with four pillars
+      for (const px of [x + 2, x + w - 3]) for (const py of [y + 2, y + h - 3]) block(px, py, 1, 1);
+    } else if (kind === 'ring') { // a solid core to run circles around
+      const edge = Math.min(w, h) >= 9 ? 3 : 2;
+      block(x + edge, y + edge, w - edge * 2, h - edge * 2);
+    } else if (kind === 'lanes') { // two parallel corridors
+      if (w >= h) block(x + 2, y + (h >> 1) - (h % 2 ? 0 : 1), w - 4, h % 2 ? 1 : 2);
+      else block(x + (w >> 1) - (w % 2 ? 0 : 1), y + 2, w % 2 ? 1 : 2, h - 4);
+    }
+    map.rooms!.push({ kind, x, y, w, h, hue: (tint + i * 137) % 360 });
+  });
 
   const distance = new Int32Array(walls.length).fill(-1);
   const queue = [at(origin.x, origin.y)];
@@ -230,8 +267,15 @@ export function makeMap(seed: string): GameMap {
     && Math.abs(x - room.x - 0.5) <= 2 && Math.abs(y - room.y - 0.5) <= 2) ? walk * 3 : -Infinity);
   place('sudo');
   for (const alcove of alcoves) place('tokens', ({ cell }) => cell === alcove ? 30 : 0);
+  for (const room of map.rooms!) if (room.kind === 'supply') {
+    place('ammo', ({ x, y }) => x > room.x && x < room.x + room.w && y > room.y && y < room.y + room.h ? 60 : 0);
+  }
+  if (compact) {
+    for (const kind of ['ammo', 'tokens', 'ammo'] as const) place(kind);
+    return map;
+  }
   for (const kind of ['ammo', 'tokens', 'ammo', 'fastmode', 'ammo', weapons[0], 'ammo', 'tokens',
-    'ammo', 'tokens', 'ammo', weapons[1], 'ammo', 'tokens', 'ammo', 'ammo', 'tokens', 'ammo'] as const) place(kind);
+    'ammo', 'tokens', 'ammo', weapons[1], 'ammo', 'tokens', 'ammo', 'ammo', 'tokens', 'ammo'] as const) if (map.items.length < 32) place(kind);
   return map;
 }
 

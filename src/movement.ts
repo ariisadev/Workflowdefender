@@ -88,6 +88,11 @@ export function movePlayer(map: GameMap, p: Player, input: Input, dt: number, op
         const boost = 1 + (1 - runSpeed / speed) * (MOVE.hopBonus - 1);
         p.vx *= boost;
         p.vy *= boost;
+      } else if (state.jumpBuffer <= 0 && speed > runSpeed) {
+        // Only holding the key: still hops, but bleeds the speed that timing would have kept.
+        const keep = 1 - (1 - runSpeed / speed) * MOVE.heldHopLoss;
+        p.vx *= keep;
+        p.vy *= keep;
       }
       state.jumpBuffer = 0;
       state.bufferedLanding = false;
@@ -101,6 +106,13 @@ export function movePlayer(map: GameMap, p: Player, input: Input, dt: number, op
       const scale = Math.max(0, 1 - drop * step / speed);
       p.vx *= scale;
       p.vy *= scale;
+    }
+
+    if (p.sliding && magnitude > 0 && speed > 0) { // carve around corners
+      const off = Math.atan2(p.vx * wishY - p.vy * wishX, p.vx * wishX + p.vy * wishY);
+      const turn = Math.max(-MOVE.slideSteer * step, Math.min(MOVE.slideSteer * step, off));
+      const c = Math.cos(turn), n = Math.sin(turn);
+      [p.vx, p.vy] = [p.vx * c - p.vy * n, p.vx * n + p.vy * c];
     }
 
     const crawling = forced && speed <= MOVE.crawlSpeed * runSpeed;

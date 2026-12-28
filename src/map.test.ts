@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { castRay, clearPath, isWall, makeMap, moveCircle, normalizeSeed, randomSeed } from './map.ts';
+import { castRay, clearPath, computeFlow, isWall, makeMap, moveCircle, normalizeSeed, randomSeed } from './map.ts';
 
 test('seed normalization and deterministic arena layouts', () => {
   assert.equal(normalizeSeed('  yolo-7f3k / @*  '), 'YOLO-7F3K');
@@ -85,4 +85,22 @@ test('circle collision reports walls and preserves sliding along them', () => {
   assert.equal(clearPath(m, 1.5, 1.5, 1.5, 4), true);
   assert.equal(clearPath(m, 1.5, 1.5, 0.5, 4), false);
   assert.equal(clearPath(m, 1.1, 1.5, 1.1, 4, 0.2), false);
+});
+
+test('200 compact maps stay connected, two cells wide and stocked, with rooms that differ', () => {
+  const kinds = new Set<string>();
+  for (let i = 0; i < 200; i++) {
+    const m = makeMap(`COMPACT-${i}`, true), { w, walls } = m;
+    assert.ok(w * m.h < 41 * 41 / 2);
+    const flow = new Int32Array(walls.length);
+    computeFlow(m, flow, Math.floor(m.start.y) * w + Math.floor(m.start.x));
+    walls.forEach((wall, c) => {
+      assert.equal(flow[c] >= 0, !wall, m.seed);
+      assert.ok(wall || !((walls[c - 1] && walls[c + 1]) || (walls[c - w] && walls[c + w])), `${m.seed}: narrow`);
+    });
+    for (const kind of ['shotgun', 'smg', 'revolver', 'ammo', 'tokens']) assert.ok(m.items.some((k) => k.kind === kind), m.seed);
+    assert.ok(m.rooms!.length >= 5 && new Set(m.rooms!.map((r) => r.hue)).size === m.rooms!.length);
+    for (const r of [...m.rooms!, ...makeMap(`FULL-${i}`).rooms!]) kinds.add(r.kind);
+  }
+  assert.deepEqual([...kinds].sort(), ['arena', 'lanes', 'plain', 'ring', 'supply']);
 });

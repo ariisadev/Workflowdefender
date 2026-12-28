@@ -1,5 +1,6 @@
 import type { Hazards, HazardSound } from './hazards.ts';
 import type { Sandbox } from './sandbox.ts';
+import type { Streams } from './rng.ts';
 // Shared contract. World units are map cells; angles are radians, 0 = +x, y grows "down" the grid.
 // Heights (z) go from 0 (floor) to WALL_HEIGHT (ceiling, see config.ts).
 
@@ -23,6 +24,10 @@ export type Sfx = HazardSound | 'pirate'
 
 export interface MapItem { kind: PickupKind; x: number; y: number; }
 
+/** What a room is built for. `hue` lets the renderer tell areas apart. x, y, w, h in cells. */
+export type RoomKind = 'plain' | 'arena' | 'ring' | 'lanes' | 'supply';
+export interface Room { kind: RoomKind; x: number; y: number; w: number; h: number; hue: number; }
+
 export interface GameMap {
   w: number;
   h: number;
@@ -32,6 +37,8 @@ export interface GameMap {
   start: { x: number; y: number; angle: number };
   /** Pickup sites, most important first, so sparse modes can use only the first N. */
   items: MapItem[];
+  /** Missing on hand-made maps. */
+  rooms?: Room[];
 }
 
 export interface Player {
@@ -83,6 +90,10 @@ export interface Enemy {
   stunned: number;
   /** Height of the shot being wound up, so it can be read and dodged. */
   aim?: 'low' | 'high';
+  /** Counts towards the challenge objective. */
+  required?: boolean;
+  /** Has not noticed the player yet: ambles about until close, seen or shot. */
+  asleep?: boolean;
 }
 
 /** Enemy projectile: a flying question. */
@@ -109,6 +120,8 @@ export interface Popup { x: number; y: number; z: number; text: string; age: num
 export interface Pickup extends MapItem { age: number; /** Placed by the map: never expires. */ fixed: boolean;
   /** Set on guns the player dropped: exactly what was in them. These never expire either. */
   ammo?: Ammo;
+  /** A TOKEN RUSH token: always collectable, never returns. */
+  objective?: boolean;
 }
 export interface ActivePower { kind: PowerKind; time: number; }
 /** Lower-left chat log entry, newest first. */
@@ -130,7 +143,49 @@ export interface Approval {
   age: number;
 }
 
+export type ChallengeKind = 'any' | 'purge' | 'tokens' | 'boss' | 'jonkler' | 'daily';
+export interface Challenge {
+  /** The category it is recorded under. */
+  kind: ChallengeKind;
+  /** What has to be done; only differs from `kind` for the daily. */
+  objective: Exclude<ChallengeKind, 'daily'>;
+  /** Nothing moves and no time passes while 'ready'. `over` is set for both 'complete' and 'failed'. */
+  status: 'ready' | 'running' | 'complete' | 'failed';
+  /** Fixed simulation steps since the start; timeMs is derived from it. */
+  ticks: number;
+  timeMs: number;
+  progress: number;
+  target: number;
+  exit: { x: number; y: number; open: boolean } | null;
+  /** All split names in order; `splits` holds the ones reached. */
+  checkpoints: string[];
+  splits: { label: string; timeMs: number }[];
+  /** Why this run may not be recorded, or null. */
+  invalid: string | null;
+}
+
+export type EscalationKind = 'overflow' | 'rateLimit' | 'mergeConflict' | 'tokenShortage' | 'toolLoop' | 'agentSwarm' | 'compaction' | 'usageReset';
+export interface Escalation {
+  kind: EscalationKind; label: string; hint: string;
+  phase: 'warning' | 'active';
+  /** Seconds, of this phase. */
+  left: number; total: number;
+}
+
+/** For the end screens. A shotgun blast is one shot and at most one hit. */
+export interface RunStats { shots: number; hits: number; knifeKills: number; bestCombo: number; topSpeed: number; tokens: number; }
+
 export interface GameState {
+  challenge: Challenge | null;
+  /** Survival escalation being announced or running. */
+  event: Escalation | null;
+  stats: RunStats;
+  /** Gameplay randomness; cosmetics use Math.random. */
+  rng: Streams;
+  /** Latest shot or swing. total = its real delay with power-ups; count rises by one per attack. Null after a switch. */
+  attack: { age: number; total: number; count: number } | null;
+  /** Crosshair feedback for the latest hit. */
+  hitMarker: { kind: 'hit' | 'crit' | 'kill'; age: number } | null;
   hazards: Hazards;
   sandbox: Sandbox | null;
   mode: ModeKind;

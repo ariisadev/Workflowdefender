@@ -5,6 +5,7 @@ import { newGame, update } from './game.ts';
 import { newHazards } from './hazards.ts';
 import { FAKE_LABEL, JONKLER_DEATH, JONKLER_SPAWN, newJonkler, nextJonkler, updateJonkler, type Jonkler } from './jonkler.ts';
 import { isWall } from './map.ts';
+import { STREAMS } from './rng.ts';
 import type { Enemy, EnemyKind, GameState, Input, ModeKind } from './types.ts';
 
 const still: Input = { forward: 0, strafe: 0, turn: 0, pitch: 0, fire: false, jump: false, slide: false, reload: false, cycle: 0, digit: 0 };
@@ -15,11 +16,12 @@ const enemy = (kind: EnemyKind, x: number, y: number, hp = ENEMIES[kind].hp): En
   enraged: false, stunned: 0,
 });
 
-/** Random() returns `value` while `f` runs. */
-function rigged<T>(value: number, f: () => T): T {
-  const real = Math.random;
+/** Every random roll, seeded or cosmetic, returns `value` while `f` runs. */
+function rigged<T>(s: GameState, value: number, f: () => T): T {
+  const real = Math.random, streams = { ...s.rng };
   Math.random = () => value;
-  try { return f(); } finally { Math.random = real; }
+  for (const name of STREAMS) s.rng[name] = Math.random;
+  try { return f(); } finally { Math.random = real; Object.assign(s.rng, streams); }
 }
 
 /** Open room, player on the left. Too small for the director to spawn anything. */
@@ -150,7 +152,7 @@ test('a lunge can be sidestepped or jumped', () => {
     const s = room();
     s.enemies.push(enemy('jonkler', x, 4.5));
     const e = boss(s)!;
-    rigged(0.5, () => {
+    rigged(s, 0.5, () => {
       for (let i = 0; i < 600 && !(e.windup > 0 && e.aim === 'low'); i++) { Object.assign(e, { x, y: 4.5 }); update(s, still, DT); }
       assert.ok(e.windup > 0, 'no attack came');
       const hop = JONKLER.lunge.speed; // jump when he is about to arrive
@@ -240,7 +242,7 @@ test('defeat pays 5,000, drops health and ammo, and announces itself', () => {
     // Away from the player's feet, so nothing is picked up at once.
     t.enemies.push(enemy('jonkler', 6.5, 4.5, 1));
     t.enemies[0].stunned = 9;
-    rigged(value, () => update(t, { ...still, fire: true }, DT));
+    rigged(t, value, () => update(t, { ...still, fire: true }, DT));
     return t.pickups.map((k) => k.kind).sort();
   };
   assert.deepEqual(drops(0.5), ['ammo', 'ammo', 'tokens', 'tokens']);
