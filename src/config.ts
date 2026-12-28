@@ -3,7 +3,7 @@ import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 /** Raise this whenever a change to maps, balance or simulation makes old speedrun times unfair. */
-export const GAME_VERSION = '5';
+export const GAME_VERSION = '6';
 /** Seconds per simulation step. Same as the movement substep, so nothing depends on the frame rate. */
 export const STEP = 1 / 240;
 

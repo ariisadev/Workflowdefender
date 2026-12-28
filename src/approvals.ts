@@ -99,7 +99,7 @@ export function updateApprovals(s: GameState, p: Prompts, digit: number, dt: num
   const near = s.enemies.filter((e) => e.kind !== 'jonkler' && !e.enraged && e.stunned <= 0).sort((a, b) => distance(a) - distance(b));
   if (!near.length) return;
   const e = pickWith(s.rng.prompts, near.slice(0, 3));
-  const limit = 2;
+  const limit = betweenWith(s.rng.prompts, 1.5, 2.5);
   const question = pickWith(s.rng.prompts, QUESTIONS);
   s.approval = { enemyId: e.id, question, left: limit, limit, age: 0 };
   p.lock = DIGIT_LOCK;

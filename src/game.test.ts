@@ -405,17 +405,21 @@ test('inspect clears a buffered shot, suppresses a held attack, and yields to a 
   assert.equal(s.arsenal.pistol!.mag, mag - 1);
 });
 
-test('approval pop-ups expire two seconds after opening', () => {
-  const s = room(), p = newPrompts(s);
-  s.enemies.push({ ...dummy('haiku', 4, 4), stunned: 0 });
-  p.nextIn = 0;
-  updateApprovals(s, p, 0, DT, false);
-  assert.equal(s.approval?.left, 2);
-  updateApprovals(s, p, 0, 1.99, false);
-  assert.ok(s.approval);
-  updateApprovals(s, p, 0, 0.02, false);
-  assert.equal(s.approval, null);
-  assert.equal(s.enemies[0].enraged, true);
+test('approval pop-ups use a seeded deadline between 1.5 and 2.5 seconds', () => {
+  for (const roll of [0, 0.5, 0.99]) {
+    const s = room(), p = newPrompts(s);
+    s.rng.prompts = () => roll;
+    s.enemies.push({ ...dummy('haiku', 4, 4), stunned: 0 });
+    p.nextIn = 0;
+    updateApprovals(s, p, 0, DT, false);
+    const limit = 1.5 + roll;
+    assert.equal(s.approval?.left, limit);
+    updateApprovals(s, p, 0, limit - 0.01, false);
+    assert.ok(s.approval);
+    updateApprovals(s, p, 0, 0.02, false);
+    assert.equal(s.approval, null);
+    assert.equal(s.enemies[0].enraged, true);
+  }
 });
 
 test('ordinary survival waves can spawn red enemies without a missed prompt', () => {
