@@ -1,5 +1,6 @@
 // Procedural knives in 64-unit coordinates, rendered at 4x. Drop-in art replaces them, see sprites/README.md.
-import { knifePose, type KnifeAnim, type KnifeModel, type KnifeSkin, type Loadout } from './knives.ts';
+import type { KnifeModel, KnifeSkin, Loadout, Pose } from './knives.ts';
+import { capsule, sleeve } from './mesh.ts';
 import { isCustom, sprite } from './sprites.ts';
 import { hsl, makeCanvas } from './text.ts';
 
@@ -195,13 +196,21 @@ function pin(g: Ctx, [x, y]: [number, number]): void {
 const METAL = ['#d9d8e6', '#77758a', '#3c3a4c'];
 const GRIP = ['#514a6e', '#2b2440', '#151022'];
 
-const [knifeCanvas, kg] = makeCanvas(SIZE * DETAIL, SIZE * DETAIL);
-kg.imageSmoothingEnabled = true;
-kg.lineJoin = kg.lineCap = 'round';
+/** Pieces that can move against each other: the blade, the gripped handle and the butterfly's loose one. */
+type Part = 'all' | 'blade' | 'grip' | 'loose';
 
-/** One knife on its own canvas, at rest orientation. */
-function knifeImage(model: KnifeModel, skin: KnifeSkin, t: number, fold: number): HTMLCanvasElement {
-  const g = kg, shape = SHAPES[model];
+const canvases = new Map<Part, [HTMLCanvasElement, Ctx]>();
+
+/** A knife, or one piece of it, on its own canvas in the open position. */
+function knifeImage(model: KnifeModel, skin: KnifeSkin, t: number, part: Part = 'all'): HTMLCanvasElement {
+  let own = canvases.get(part);
+  if (!own) {
+    canvases.set(part, (own = makeCanvas(SIZE * DETAIL, SIZE * DETAIL)));
+    own[1].imageSmoothingEnabled = true;
+    own[1].lineJoin = own[1].lineCap = 'round';
+  }
+  const [knifeCanvas, g] = own, shape = SHAPES[model];
+  const has = (p: Part) => part === 'all' || part === p;
   g.setTransform(DETAIL, 0, 0, DETAIL, 0, 0);
   g.clearRect(0, 0, SIZE, SIZE);
   let texture: HTMLCanvasElement | HTMLImageElement = skinCanvas;
@@ -209,36 +218,27 @@ function knifeImage(model: KnifeModel, skin: KnifeSkin, t: number, fold: number)
   else paint(skin, t);
   const skinned = model === 'daggers' || model === 'butterfly'; // handles wear the finish too
 
-  // The blade turns about the pivot where it meets the handle.
-  g.save();
-  g.translate(shape.pivot, 32);
-  if (model === 'flip') g.rotate(fold * Math.PI);
-  else if (model === 'butterfly') g.rotate(fold * 1.7);
-  g.translate(-shape.pivot, -32);
-  solid(g, shape.blade, texture, () => {
-    // Ground bevel: a brighter strip between the grind line and the edge, then the honed edge itself.
-    line(g, shape.edge, '#ffffff38', 6);
-    line(g, shape.grind, '#0000008c', 0.7);
-    line(g, shape.edge, '#ffffffd0', 1.1);
-    if (shape.grooves) {
-      line(g, shape.grooves, '#00000070', 1.6);
-      g.translate(0, 0.9);
-      line(g, shape.grooves, '#ffffff60', 0.4);
-    }
-  });
-  if (shape.holes && model === 'm9') line(g, shape.holes, OUTLINE, 2.6);
-  g.restore();
-
-  if (shape.guard) solid(g, shape.guard, METAL);
-  if (model === 'butterfly') {
-    g.save();
-    g.translate(34, 32);
-    g.rotate(-fold * 2.6);
-    g.translate(-34, -32);
+  if (has('blade')) {
+    solid(g, shape.blade, texture, () => {
+      // Ground bevel: a brighter strip between the grind line and the edge, then the honed edge itself.
+      line(g, shape.edge, '#ffffff38', 6);
+      line(g, shape.grind, '#0000008c', 0.7);
+      line(g, shape.edge, '#ffffffd0', 1.1);
+      if (shape.grooves) {
+        line(g, shape.grooves, '#00000070', 1.6);
+        g.translate(0, 0.9);
+        line(g, shape.grooves, '#ffffff60', 0.4);
+      }
+    });
+    if (shape.holes && model === 'm9') line(g, shape.holes, OUTLINE, 2.6);
+  }
+  if (model === 'butterfly' && has('loose')) {
     solid(g, 'M33 32 L59 33 Q63 33 63 35.5 Q63 38.5 59 38.5 L33 36 Z', texture);
     line(g, 'M39 34.5 L43 34.800 M46 35 L50 35.300 M53 35.5 L57 35.800', OUTLINE, 1.6);
-    g.restore();
+    if (part === 'loose') pin(g, shape.pins[0]);
   }
+  if (!has('grip')) return knifeCanvas;
+  if (shape.guard) solid(g, shape.guard, METAL);
   solid(g, shape.handle, skinned ? texture : GRIP, () => {
     line(g, shape.handle, '#ffffff38', 1.4); // rounded scales
     if (skinned) return;
@@ -268,35 +268,137 @@ function knifeImage(model: KnifeModel, skin: KnifeSkin, t: number, fold: number)
   return knifeCanvas;
 }
 
-export interface KnifeDraw {
-  anim: KnifeAnim;
-  /** 0..1 through the animation; 1 is at rest. */
-  t: number;
-  /** Seconds, for moving finishes. */
-  time: number;
+const customArt = (knife: Loadout) =>
+  ([`knife-${knife.model}-${knife.skin}`, `knife-${knife.model}`] as const).find(isCustom);
+
+/** Drop-in art is smoothed when large; small pixel art stays crisp. */
+function blit(g: Ctx, img: HTMLCanvasElement | HTMLImageElement, own: boolean, x: number, y: number, w: number, h: number): void {
+  g.imageSmoothingEnabled = !own || img.width >= 128;
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(img, x, y, w, h);
 }
 
-/** Draw a knife `size` pixels long, centred on (x, y). `tilt` is the resting angle. */
-export function drawKnife(g: Ctx, knife: Loadout, x: number, y: number, size: number, d: KnifeDraw, tilt = 0): void {
-  const p = knifePose(knife.model, d.anim, d.t);
-  const custom = [`knife-${knife.model}-${knife.skin}`, `knife-${knife.model}`] as const;
-  const own = custom.find(isCustom);
-  const img = own ? sprite(own) : knifeImage(knife.model, knife.skin, d.time, p.fold);
+/** A flat knife `size` pixels long, centred on (x, y), for the inventory cards. */
+export function drawKnife(g: Ctx, knife: Loadout, x: number, y: number, size: number, time: number, tilt = 0): void {
+  const own = customArt(knife);
+  const img = own ? sprite(own) : knifeImage(knife.model, knife.skin, time);
   const h = (size * img.height) / img.width;
-  const one = (dx: number, dy: number, mirror: number) => {
+  const pair = knife.model === 'daggers';
+  for (const side of pair ? [1, -1] : [0]) {
     g.save();
-    // Procedural art and large drop-in art are smoothed; small drop-in pixel art stays crisp.
-    g.imageSmoothingEnabled = !own || img.width >= 128;
-    g.imageSmoothingQuality = 'high';
-    g.translate(x + dx, y + dy);
-    g.rotate(tilt + p.rot * mirror);
-    g.scale(1, mirror * (Math.abs(p.flip) < 0.08 ? 0.08 : p.flip));
-    g.drawImage(img, -size / 2, -h / 2, size, h);
+    g.translate(x - (side < 0 ? size * 0.12 : 0), y - side * size * 0.11);
+    g.rotate(tilt);
+    g.scale(1, side || 1);
+    blit(g, img, !!own, -size / 2, -h / 2, size, h);
+    g.restore();
+  }
+}
+
+// ---------- in the hand ----------
+
+interface Grip {
+  /** Centre of the fist, in the art's 64-unit space. */
+  at: [number, number];
+  /** What the knife turns about: the ring, or the middle of the grip. */
+  pivot: [number, number];
+  /** Resting angle of the handle. */
+  tilt: number;
+  /** -1 holds it the other way up: the reverse grip. */
+  flip: 1 | -1;
+}
+
+const held = (x: number, tilt: number, y = 32): Grip => ({ at: [x, y], pivot: [x, y], tilt, flip: 1 });
+
+export const GRIPS: Record<KnifeModel, Grip> = {
+  default: held(50, 0.85),
+  butterfly: held(49, 0.75, 30),
+  karambit: { at: [46, 31], pivot: [54, 43], tilt: 0.45, flip: 1 },
+  bayonet: held(52, 0.7),
+  m9: held(52, 0.75),
+  flip: held(49, 0.85),
+  daggers: held(48, 1.2),
+  talon: { at: [47, 29], pivot: [56, 27], tilt: -0.35, flip: -1 },
+};
+
+const SKIN_TONE = '#d99a78', GLOVE = '#342a52', SLEEVE = '#4a2f7a';
+
+/**
+ * A fist holding a knife, the grip at (x, y). `scale` is pixels per art unit. `left` mirrors the whole
+ * hand for the second dagger.
+ */
+function fist(g: Ctx, knife: Loadout, pose: Pose, x: number, y: number, scale: number, time: number, left: boolean): void {
+  const grip = GRIPS[knife.model], shape = SHAPES[knife.model], own = customArt(knife);
+  g.save();
+  g.translate(x, y);
+  g.scale(left ? -scale : scale, scale);
+  g.rotate(pose.rot);
+
+  // Arm and palm sit behind the knife. The arm follows the wrist only part of the way.
+  g.save();
+  g.rotate(-pose.rot * 0.65);
+  sleeve(g, 3, 9, 16, 30, 6.2, 8, SKIN_TONE);
+  sleeve(g, 13, 25, 90, 160, 9.5, 25, SLEEVE);
+  capsule(g, 8, 28, 19, 21.5, 3.4, GLOVE); // cuff
+  g.restore();
+  g.save();
+  g.rotate(grip.tilt);
+  capsule(g, -5, 4, 7, 4.5, 6.2, GLOVE);
+  g.restore();
+
+  g.save();
+  g.rotate(grip.tilt);
+  const [px, py] = grip.pivot, [ax, ay] = grip.at;
+  g.translate(px - ax, (py - ay) * grip.flip);
+  g.rotate(pose.spin);
+  const c = Math.cos(pose.turn);
+  g.scale(1, grip.flip * (Math.abs(c) < 0.12 ? 0.12 : c)); // never quite edge-on: the spine keeps some width
+  g.translate(-px, -py);
+  const piece = (part: 'all' | 'blade' | 'grip' | 'loose', angle = 0) => {
+    const img = own ? sprite(own) : knifeImage(knife.model, knife.skin, time, part);
+    const h = (SIZE * img.height) / img.width;
+    g.save();
+    g.translate(shape.pivot, 32);
+    g.rotate(angle);
+    g.translate(-shape.pivot, -32);
+    blit(g, img, !!own, 0, 32 - h / 2, SIZE, h);
     g.restore();
   };
-  if (knife.model !== 'daggers') return one(p.x * size, p.y * size, 1);
-  // A pair: the second trails half a stab behind.
-  const q = knifePose(knife.model, d.anim, d.anim === 'attack' ? Math.max(0, d.t * 2 - 1) : d.t);
-  one(p.x * size, p.y * size - size * 0.1, 1);
-  one((q.x - 0.12) * size, q.y * size + size * 0.12, -1);
+  if (own) piece('all'); // drop-in art is one piece
+  else if (knife.model === 'butterfly') {
+    piece('loose', pose.bite);
+    piece('blade', pose.fold);
+    piece('grip');
+  } else if (knife.model === 'flip') {
+    piece('blade', pose.fold);
+    piece('grip');
+  } else piece('all');
+  g.restore();
+
+  // Fingers wrap over the handle.
+  g.rotate(grip.tilt);
+  for (let i = 0; i < 4; i++) {
+    const fx = -7 + i * 4.6;
+    capsule(g, fx + 0.6, 6.5, fx - 0.4, 1.5, 2.5, GLOVE);
+    capsule(g, fx - 0.4, 1.5, fx - 1.2, -3.6, 2.2, SKIN_TONE);
+  }
+  if (knife.model === 'karambit' || knife.model === 'talon') { // index finger through the ring
+    const rx = px - ax, ry = (py - ay) * grip.flip;
+    capsule(g, rx - 3, ry + 5, rx, ry, 2.4, SKIN_TONE);
+  }
+  capsule(g, 8, 4, 1, -2, 2.9, GLOVE); // thumb
+  capsule(g, 1, -2, -6, -4.6, 2.4, SKIN_TONE);
+  g.restore();
+}
+
+/**
+ * The held knife (both daggers) for a screen area `h` tall centred on `cx`, with its bottom at `bottom`.
+ * Gameplay and the inventory preview both draw through here.
+ */
+export function drawHeldKnife(g: Ctx, knife: Loadout, poses: Pose[], cx: number, bottom: number, h: number, time: number): void {
+  const unit = (h * 0.47) / SIZE, length = SIZE * unit;
+  poses.forEach((p, side) => {
+    const pair = poses.length > 1;
+    const reach = h * (pair ? 0.44 : 0.31), mirror = side ? -1 : 1;
+    fist(g, knife, p, cx + mirror * (reach + p.x * length), bottom - h * 0.25 + p.y * length, unit, time, side === 1);
+  });
 }

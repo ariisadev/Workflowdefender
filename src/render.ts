@@ -1,11 +1,14 @@
 import { floorTexel, hazardThings } from './hazards.ts';
 import type { Enemy, GameState, WeaponKind } from './types.ts';
-import { drawKnife } from './knifeArt.ts';
-import { loadout } from './knives.ts';
+import { drawHeldKnife } from './knifeArt.ts';
+import { knifePoses, loadout } from './knives.ts';
+import { drawGun } from './gunArt.ts';
+import { GUN_ANGLES, gunPose } from './gunAnim.ts';
+import { actionOf, blender, current, type Action } from './viewmodel.ts';
 import { FAKE_LABEL } from './jonkler.ts';
 import { castRay } from './map.ts';
 import { isCustom, sprite, type SpriteName } from './sprites.ts';
-import { ENEMIES, HYPER_SPEED, KNIFE, WALL_HEIGHT } from './config.ts';
+import { ENEMIES, HYPER_SPEED, WALL_HEIGHT } from './config.ts';
 import { flatten, hires } from './hires.ts';
 import { hsl, makeCanvas, neonBox, rainbow, text, textWidth } from './text.ts';
 
@@ -383,8 +386,7 @@ export function renderWorld(g: Ctx, s: GameState): void {
     g.strokeRect(3, 3, W - 6, H - 6);
     g.globalAlpha = 1;
   }
-  if (s.weapon === 'knife') knife(hires(g), s, W, H);
-  else weapon(g, s, s.weapon, W, H);
+  viewmodel(g, s, W, H);
   if (s.pain > 0) {
     const v = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.6);
     v.addColorStop(0, '#ff003c00');
@@ -416,63 +418,88 @@ const WEAPON_LOOK: Record<WeaponKind, { flash: number; blocks: number; hue: numb
   revolver: { flash: 32, blocks: 6, hue: 300 },
   machinegun: { flash: 28, blocks: 7, hue: 45 },
 };
-const tints = new Map<WeaponKind, [HTMLCanvasElement, Ctx]>();
+/** Per-run animation memory: what the hands were last doing, for timing and smooth interruptions. */
+const hands = new WeakMap<GameState, ReturnType<typeof newHands>>();
+const newHands = () => ({ knife: [blender(), blender()], gun: blender() });
 
-function knife(g: Ctx, s: GameState, W: number, H: number): void {
+function viewmodel(g: Ctx, s: GameState, W: number, H: number): void {
+  let memory = hands.get(s);
+  if (!memory) hands.set(s, (memory = newHands()));
+  const action = actionOf(s.attack);
   const p = s.player, bob = s.reduced ? 0 : 1, sway = p.walked * 2;
-  const attack = 1 - s.shotCooldown / KNIFE.delay;
-  // Equipping wins, then a swing in progress, then an inspect.
-  const [anim, t] = s.raising > 0 ? ['equip', 1 - s.raising] as const
-    : s.shotCooldown > 0 ? ['attack', attack] as const
-      : s.inspect > 0 ? ['inspect', 1 - s.inspect] as const : ['equip', 1] as const;
-  const x = W * 0.76 + Math.cos(sway) * 5 * bob - (p.sliding ? W * 0.03 : 0);
-  const y = H * 0.78 + Math.abs(Math.sin(sway)) * 6 * bob + p.landing * 10 * bob;
-  drawKnife(g, loadout(), x, y, H * 0.56, { anim, t, time: s.reduced ? 0 : s.time }, 0.6);
+  // Walking sway, jump and landing inertia, and the slide cant, shared by every weapon. In 270-line pixels.
+  const move = {
+    x: (Math.cos(sway) * 5 - (p.sliding ? 14 : 0)) * bob,
+    y: (Math.abs(Math.sin(sway)) * 6 + p.landing * 12 - Math.max(-12, Math.min(12, p.vz * 4))) * bob,
+    roll: (p.sliding ? -0.2 : 0) * bob,
+  };
+  const scale = Math.min(H, W * 0.8) / 270; // portrait screens shrink the hands instead of stretching them
+  if (s.weapon === 'knife') knife(hires(g), s, memory, action, W, H, scale, move);
+  else if (isCustom(`weapon-${s.weapon}`)) customWeapon(g, s, s.weapon, W, H, move);
+  else weapon(g, s, s.weapon, memory, action, W, H, scale, move);
 }
 
-function weapon(g: Ctx, s: GameState, kind: WeaponKind, W: number, H: number): void {
-  const p = s.player, firing = s.flash > 0, look = WEAPON_LOOK[kind];
-  const name: SpriteName = `weapon-${kind}`;
-  const own = isCustom(name);
+type Hands = ReturnType<typeof newHands>;
+interface Move { x: number; y: number; roll: number }
+
+function knife(g: Ctx, s: GameState, memory: Hands, action: Action, W: number, H: number, scale: number, move: Move): void {
+  const worn = loadout();
+  const [anim, t] = current(s.raising, action, s.inspect);
+  // Idle is the end of an equip: the rest pose.
+  const poses = knifePoses(worn.model, anim === 'idle' ? 'equip' : anim, t, action.n).map((pose, i) =>
+    memory.knife[i](`${worn.model} ${anim} ${anim === 'attack' ? action.n : ''}`, s.time, pose, ['rot', 'spin', 'turn', 'bite', 'fold']));
+  g.save();
+  g.translate(W / 2 + move.x * scale, H + move.y * scale);
+  g.rotate(move.roll);
+  drawHeldKnife(g, worn, poses, 0, 0, 270 * scale, s.reduced ? 0 : s.time);
+  g.restore();
+}
+
+function weapon(g: Ctx, s: GameState, kind: WeaponKind, memory: Hands, action: Action, W: number, H: number, scale: number, move: Move): void {
+  let [anim, t] = current(s.raising, action, s.inspect);
+  const reload = s.reload && s.raising <= 0;
+  if (reload) [anim, t] = ['attack', 1 - s.reload!.left / s.reload!.total];
+  const track = reload ? 'reload' : anim === 'attack' ? 'fire' : anim === 'idle' ? 'equip' : anim;
+  const pose = memory.gun(`${kind} ${track} ${track === 'fire' ? action.n : ''}`, s.time, gunPose(kind, track, t, action.n), GUN_ANGLES);
+  const sharp = hires(g);
+  const cam = { f: 270 * scale, cx: W / 2 + move.x * scale, cy: H - 135 * scale + move.y * scale };
+  const { muzzle: [mx, my], scale: depth } = drawGun(sharp, cam, kind, { ...pose, roll: pose.roll + move.roll });
+  if (s.flash > 0) flash(sharp, s, kind, mx, my, depth / 4);
+}
+
+/** A many-pointed star at the muzzle, with a white core. */
+function flash(g: Ctx, s: GameState, kind: WeaponKind, x: number, y: number, scale: number): void {
+  const look = WEAPON_LOOK[kind];
+  g.save();
+  g.globalAlpha = s.reduced ? 0.45 : 0.95;
+  for (const [size, color] of [[1, hsl(look.hue ?? 40, 62)], [0.55, '#fff6c8']] as const) {
+    g.fillStyle = color;
+    g.beginPath();
+    for (let i = 0; i < look.blocks * 2; i++) {
+      const a = (i / (look.blocks * 2)) * Math.PI * 2;
+      const r = look.flash * scale * size * (i % 2 ? 0.3 : 0.55 + Math.random() * 0.45);
+      g.lineTo(x + Math.cos(a) * r, y + Math.sin(a) * r);
+    }
+    g.fill();
+  }
+  g.restore();
+}
+
+/** Drop-in weapon art is a flat picture: place, kick and dip it as one piece. */
+function customWeapon(g: Ctx, s: GameState, kind: WeaponKind, W: number, H: number, move: Move): void {
+  const firing = s.flash > 0, name: SpriteName = `weapon-${kind}`;
   const img = firing && isCustom(`${name}-fire`) ? sprite(`${name}-fire`) : sprite(name);
-  const bob = s.reduced ? 0 : 1, sway = p.walked * 2;
   // Reload: the gun dips out and back; per-shell reloads give one small dip each.
   const reload = s.reload ? Math.sin(Math.PI * Math.min(1, Math.max(0, 1 - s.reload.left / s.reload.total))) : 0;
-  const x = W * 0.775 + Math.cos(sway) * 5 * bob + s.recoil * 14;
-  const y = H * (0.6 + reload * 0.16 + s.raising * 0.4) + Math.abs(Math.sin(sway)) * 6 * bob
-    + s.recoil * 7 + p.landing * 10 * bob - Math.max(-12, Math.min(12, p.vz * 4)) * bob;
-  // Placeholders share one pixel size, so bigger guns look bigger; custom art gets a fixed width.
-  const width = own ? H * 0.62 : H * 0.0093 * img.width;
-  const scale = width / img.width;
-  let art: CanvasImageSource = img;
-  if (!own) {
-    // Hue-cycling tint over the grey placeholder.
-    if (!tints.has(kind)) tints.set(kind, makeCanvas(img.width, img.height));
-    const [c, t] = tints.get(kind)!;
-    t.globalCompositeOperation = 'copy';
-    t.drawImage(img, 0, 0);
-    t.globalCompositeOperation = 'multiply';
-    t.fillStyle = rainbow(t, 0, c.width * 3, s.time * (s.reduced ? 10 : 50));
-    t.fillRect(0, 0, c.width, c.height);
-    t.globalCompositeOperation = 'destination-in';
-    t.drawImage(img, 0, 0);
-    art = c;
-  }
+  const x = W * 0.775 + move.x + s.recoil * 14;
+  const y = H * (0.6 + reload * 0.16 + s.raising * 0.4) + move.y + s.recoil * 7;
+  const width = H * 0.62;
+  const look = s.inspect > 0 ? Math.sin(Math.PI * (1 - s.inspect)) : 0;
   g.save();
-  // Inspect: lift, turn it over and back. Sliding cants the gun.
-  const look1 = s.inspect > 0 ? Math.sin(Math.PI * (1 - s.inspect)) : 0;
-  g.translate(x - look1 * W * 0.12, y - look1 * H * 0.08);
-  g.rotate(0.44 + s.recoil * 0.22 - reload * 0.5 + look1 * (0.7 + Math.sin(s.inspect * 14) * 0.12) - (p.sliding ? 0.18 * bob : 0));
-  g.drawImage(art, 0, 0, width, img.height * scale);
-  if (firing) {
-    g.globalAlpha = s.reduced ? 0.45 : 0.95;
-    for (let i = 0; i < look.blocks; i++) {
-      const q = (look.flash * (1 - i / look.blocks / 1.5) * H) / 270;
-      const jitter = () => (Math.random() - 0.5) * look.flash * 1.4;
-      g.fillStyle = i < look.blocks / 2 ? hsl(look.hue ?? Math.random() * 360, 68) : '#fff';
-      g.fillRect(-10 + jitter() - q / 2, 14 * scale / 2.5 + jitter() - q / 2, q, q);
-    }
-  }
+  g.translate(x - look * W * 0.12, y - look * H * 0.08);
+  g.rotate(0.44 + s.recoil * 0.22 - reload * 0.5 + look * (0.7 + Math.sin(s.inspect * 14) * 0.12) + move.roll);
+  g.drawImage(img, 0, 0, width, (img.height * width) / img.width);
+  if (firing) flash(g, s, kind, 0, (14 * width) / img.width / 2.5, H / 270);
   g.restore();
 }
 

@@ -35,7 +35,7 @@ Recommended: 128x80 up to 256x160 px. The game tilts the picture and adds the mu
 `weapon.png` and `weapon-fire.png` from the first version still work and mean the pistol.
 
 ## Knives
-Point **left**, grip on the right, transparent background, square-ish (64x64 to 256x256 px). Cosmetic only.
+Point **left**, grip on the right, transparent background, square-ish (64x64 to 256x256 px). Cosmetic only. In play a hand holds the picture about three quarters of the way across, and drop-in art does not fold. Drop-in weapon pictures are drawn without hands.
 
 | File | Replaces |
 |---|---|

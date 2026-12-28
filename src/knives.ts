@@ -1,4 +1,5 @@
 import { pirateDiscovered, recordPirateDiscovery } from './pirate.ts';
+import { sample, type Anim, type Key } from './viewmodel.ts';
 
 // Knife cosmetics, their animations and the saved loadout. No stats live here: every knife fights with KNIFE.
 export const KNIFE_MODELS = [
@@ -78,67 +79,112 @@ export function equip(choice: Loadout): void {
 
 // ---------- animation ----------
 
-export type KnifeAnim = 'equip' | 'attack' | 'inspect';
+export type KnifeAnim = Anim;
 
-export interface Pose {
-  /** Offset in knife lengths, +x right, +y down. */
+/** Offsets from the resting hold; all zero is at rest. Angles are radians, clockwise. */
+export type Pose = {
+  /** The hand, in knife lengths: +x right, +y down. */
   x: number; y: number;
-  /** Radians, clockwise. */
+  /** Wrist rotation; hand and knife together. */
   rot: number;
-  /** 1 = face on, -1 = mirrored: fakes turning the blade over. */
-  flip: number;
-  /** 0 = open, 1 = blade folded back into the handle (folding knives). */
+  /** The knife alone, about its pivot (the finger ring where there is one). */
+  spin: number;
+  /** About the blade's long axis: PI shows the other side. */
+  turn: number;
+  /** Folding knives: blade angle away from open, PI = closed. */
   fold: number;
-}
+  /** Butterfly: the loose handle's angle away from the gripped one. */
+  bite: number;
+};
 
-const TAU = Math.PI * 2;
-const arc = (t: number) => Math.sin(Math.PI * t);
-const ease = (t: number) => t * t * (3 - 2 * t);
-const pose = (p: Partial<Pose>): Pose => ({ x: 0, y: 0, rot: 0, flip: 1, fold: 0, ...p });
+const REST: Pose = { x: 0, y: 0, rot: 0, spin: 0, turn: 0, fold: 0, bite: 0 };
+const PI = Math.PI, TAU = PI * 2;
+type Track = Key<Pose>[];
+/** Attacks list their variants; successive swings cycle through them. */
+interface Moves { equip: Track; attack: Track[]; inspect: Track; }
 
-/** How each model moves. `t` runs 0..1; every animation ends in the rest pose. */
-const MOVES: Record<KnifeModel, Record<KnifeAnim, (t: number) => Pose>> = {
+// Damage lands on the press, so every attack reaches its strike by t = 0.2 and spends the rest recovering.
+const slash: Track = [[0, {}], [0.18, { x: -0.55, y: -0.12, rot: -1.1, spin: -0.35 }, 'out'], [0.36, { x: -0.75, y: 0.18, rot: -1.45, spin: -0.4 }, 'out'], [1, {}]];
+const backslash: Track = [[0, {}], [0.08, { x: 0.12, y: -0.1, rot: 0.35 }, 'out'], [0.22, { x: -0.7, y: -0.3, rot: -0.5, turn: PI }, 'out'], [0.45, { x: -0.35, y: -0.38, rot: 0.2, turn: PI }], [1, {}]];
+const thrust: Track = [[0, {}], [0.1, { x: 0.16, y: 0.12, rot: 0.1 }, 'out'], [0.22, { x: -0.6, y: -0.48, rot: -0.15 }, 'out'], [0.45, { x: -0.5, y: -0.4 }], [1, {}]];
+const claw: Track = [[0, {}], [0.16, { x: -0.3, y: -0.5, rot: -0.5, spin: -0.5 }, 'out'], [0.34, { x: -0.8, y: 0.05, rot: -1.6, spin: 0.4 }, 'out'], [0.55, { x: -0.5, y: 0.2, rot: -0.9 }], [1, {}]];
+const hook: Track = [[0, {}], [0.18, { x: -0.6, y: 0.1, rot: 0.9, turn: PI }, 'out'], [0.36, { x: -0.75, y: -0.4, rot: 1.4, turn: PI }, 'out'], [1, {}]];
+/** Present one face, roll the wrist, present the other, put it away. */
+const bothSides: Track = [[0, {}], [0.18, { x: -0.55, y: -0.3, rot: 0.75 }, 'out'], [0.38, { x: -0.6, y: -0.32, rot: 0.85, spin: 0.1 }],
+  [0.55, { x: -0.55, y: -0.32, rot: 0.45, turn: PI }], [0.78, { x: -0.6, y: -0.34, rot: 0.3, turn: PI, spin: -0.1 }], [1, {}]];
+
+const MOVES: Record<KnifeModel, Moves> = {
   default: {
-    equip: (t) => pose({ y: 1 - ease(t), rot: 0.8 * (1 - t) }),
-    attack: (t) => pose({ x: -0.9 * arc(t), y: 0.15 * arc(t), rot: -1.3 * arc(t) }),
-    inspect: (t) => pose({ x: -0.5 * arc(t), y: -0.3 * arc(t), rot: 0.5 * arc(t), flip: Math.cos(TAU * ease(t)) }),
+    equip: [[0, { y: 0.9, rot: 0.9 }], [0.75, { y: -0.05, rot: -0.1 }, 'out'], [1, {}]],
+    attack: [slash, backslash],
+    inspect: [[0, {}], [0.22, { x: -0.5, y: -0.3, rot: 0.6 }, 'out'], [0.45, { x: -0.52, y: -0.3, rot: 0.65, turn: PI }],
+      [0.68, { x: -0.5, y: -0.28, rot: 0.55, turn: PI }], [0.82, { x: -0.3, y: -0.2, rot: 0.3 }], [1, {}]],
   },
   butterfly: {
-    equip: (t) => pose({ y: 0.6 * (1 - ease(t)), fold: 1 - ease(t), rot: TAU * ease(t) }),
-    attack: (t) => pose({ x: -0.8 * arc(t), rot: -0.9 * arc(t), fold: 0.3 * arc(t * 2 % 1) * arc(t) }),
-    inspect: (t) => pose({ x: -0.45 * arc(t), y: -0.3 * arc(t), fold: Math.abs(Math.sin(t * Math.PI * 4)), rot: TAU * 2 * ease(t) }),
+    // Comes up closed, then the loose handle swings round while the blade rolls out.
+    equip: [[0, { y: 0.45, rot: 0.5, fold: PI, bite: 0 }], [0.3, { y: 0.05, fold: PI }, 'out'],
+      [0.6, { fold: PI * 0.5, bite: -PI, rot: -0.2 }, 'lin'], [0.85, { fold: 0, bite: -TAU * 0.9 }, 'lin'], [1, { bite: -TAU }, 'out']],
+    attack: [[[0, {}], [0.2, { x: -0.6, y: -0.2, rot: -0.9 }, 'out'], [0.4, { x: -0.65, y: 0.1, rot: -1.2 }], [1, {}]], thrust],
+    inspect: [[0, {}], [0.12, { x: -0.45, y: -0.3, rot: 0.35 }, 'out'],
+      [0.24, { x: -0.45, y: -0.34, rot: 0.2, bite: -PI }, 'in'], [0.34, { x: -0.45, y: -0.3, rot: 0.3, bite: -PI, fold: PI }],
+      [0.46, { x: -0.45, y: -0.32, rot: 0.5, bite: -TAU, fold: PI }, 'out'], [0.56, { x: -0.45, y: -0.36, rot: -0.1, bite: -TAU, fold: PI, turn: PI }],
+      [0.68, { x: -0.45, y: -0.3, rot: 0.2, bite: -PI, fold: PI * 0.45, turn: PI }, 'in'], [0.8, { x: -0.45, y: -0.3, rot: 0.45, bite: 0, fold: 0 }, 'out'],
+      [1, {}]],
   },
   karambit: {
-    equip: (t) => pose({ y: 0.7 * (1 - ease(t)), rot: -TAU * 2 * (1 - ease(t)) }),
-    attack: (t) => pose({ x: -0.7 * arc(t), y: -0.35 * arc(t), rot: -2.2 * arc(t) }),
-    inspect: (t) => pose({ x: -0.5 * arc(t), y: -0.35 * arc(t), rot: TAU * 4 * ease(t) }),
+    equip: [[0, { y: 0.7, rot: 0.4, spin: -TAU }], [0.7, { y: -0.05, spin: -0.5 }, 'lin'], [1, {}, 'out']],
+    attack: [claw, hook],
+    // Loose on the ring finger: one spin, catch, admire, spin back the other way.
+    inspect: [[0, {}], [0.14, { x: -0.5, y: -0.35, rot: 0.3 }, 'out'], [0.34, { x: -0.5, y: -0.35, rot: 0.3, spin: TAU }],
+      [0.52, { x: -0.55, y: -0.38, rot: 0.7, spin: TAU + 0.2, turn: PI }], [0.64, { x: -0.55, y: -0.38, rot: 0.7, spin: TAU, turn: PI }],
+      [0.86, { x: -0.45, y: -0.3, rot: 0.2, spin: -TAU }], [1, { spin: -TAU }]],
   },
   bayonet: {
-    equip: (t) => pose({ x: 0.8 * (1 - ease(t)), y: 0.5 * (1 - ease(t)) }),
-    attack: (t) => pose({ x: -1.1 * arc(t), y: -0.5 * arc(t), rot: 0.2 * arc(t) }),
-    inspect: (t) => pose({ x: -0.6 * arc(t), y: -0.25 * arc(t), rot: 0.9 * arc(t), flip: Math.cos(TAU * t) }),
+    equip: [[0, { x: 0.5, y: 0.8, rot: 0.3, turn: PI }], [0.55, { x: -0.12, y: -0.1, rot: -0.25, turn: PI * 0.5 }, 'out'], [1, {}]],
+    attack: [thrust, slash],
+    inspect: bothSides,
   },
   m9: {
-    equip: (t) => pose({ y: -0.9 * (1 - ease(t)), rot: -1.4 * (1 - ease(t)) }),
-    attack: (t) => pose({ x: -0.55 * arc(t), y: 0.6 * ease(t) * arc(t) - 0.4 * arc(t * 2 % 1), rot: 1.4 * arc(t) }),
-    inspect: (t) => pose({ x: -0.6 * arc(t), y: -0.5 * arc(t), rot: -0.7 * arc(t) + 0.15 * Math.sin(t * TAU * 3) * arc(t) }),
+    equip: [[0, { y: 0.9, rot: -0.9 }], [0.5, { x: -0.1, y: -0.18, rot: 0.3 }, 'out'], [0.75, { y: 0.05, rot: -0.08 }], [1, {}]],
+    attack: [[[0, {}], [0.1, { x: 0.1, y: -0.35, rot: 0.6 }, 'out'], [0.24, { x: -0.65, y: 0.2, rot: -1.2 }, 'in'], [0.5, { x: -0.55, y: 0.24, rot: -1.1 }], [1, {}]], thrust],
+    inspect: [[0, {}], [0.16, { x: -0.6, y: -0.35, rot: 1.1 }, 'out'], [0.34, { x: -0.62, y: -0.36, rot: 1.2 }],
+      [0.5, { x: -0.55, y: -0.4, rot: 0.5, turn: PI }], [0.7, { x: -0.5, y: -0.42, rot: -0.35, turn: PI }],
+      [0.82, { x: -0.4, y: -0.3, rot: 0.2 }], [1, {}]],
   },
   flip: {
-    equip: (t) => pose({ y: 0.5 * (1 - ease(Math.min(1, t * 2))), fold: 1 - ease(Math.max(0, t * 2 - 1)) }),
-    attack: (t) => pose({ x: -0.75 * arc(t), y: 0.3 * arc(t), rot: -0.6 * arc(t) }),
-    inspect: (t) => pose({ x: -0.45 * arc(t), y: -0.3 * arc(t), fold: arc(Math.min(1, Math.max(0, t * 2 - 0.5))), rot: 0.6 * arc(t) }),
+    equip: [[0, { y: 0.4, rot: 0.4, fold: PI }], [0.4, { y: 0.02, fold: PI }, 'out'], [0.8, { rot: -0.2, fold: -0.08 }, 'in'], [1, {}]],
+    // A quick wrist flick, point first.
+    attack: [[[0, {}], [0.16, { x: -0.45, y: -0.3, rot: -0.35, spin: -0.5 }, 'out'], [0.3, { x: -0.55, y: -0.22, rot: -0.6, spin: 0.2 }], [1, {}]], slash],
+    inspect: [[0, {}], [0.2, { x: -0.45, y: -0.3, rot: 0.5 }, 'out'], [0.38, { x: -0.45, y: -0.3, rot: 0.4, fold: PI * 0.92 }],
+      [0.52, { x: -0.45, y: -0.3, rot: 0.7, fold: PI * 0.92, turn: PI }], [0.66, { x: -0.45, y: -0.33, rot: 0.55, fold: 0, turn: PI }, 'in'],
+      [0.82, { x: -0.45, y: -0.3, rot: 0.6 }], [1, {}]],
   },
-  daggers: {
-    equip: (t) => pose({ y: 1 - ease(t), x: -0.3 * arc(t) }),
-    attack: (t) => pose({ x: -0.5 * arc(t), y: -0.8 * arc(t), rot: 0.35 * arc(t) }),
-    inspect: (t) => pose({ x: -0.4 * arc(t), y: -0.35 * arc(t), rot: TAU * ease(t), flip: Math.cos(TAU * 2 * t) }),
+  daggers: { // each hand runs these; see knifePose for how the pair is offset
+    equip: [[0, { y: 0.9, rot: 0.6 }], [0.7, { y: -0.1, rot: -0.15 }, 'out'], [1, {}]],
+    attack: [[[0, {}], [0.2, { x: -0.35, y: -0.6, rot: 0.15 }, 'out'], [0.45, { x: -0.25, y: -0.4 }], [1, {}]]],
+    inspect: [[0, {}], [0.2, { x: -0.25, y: -0.4, rot: 0.6 }, 'out'], [0.4, { x: -0.3, y: -0.42, rot: 0.5, spin: TAU }],
+      [0.6, { x: -0.3, y: -0.45, rot: 0.2, spin: TAU, turn: PI }], [0.8, { x: -0.25, y: -0.35, rot: 0.4, spin: TAU, turn: TAU }], [1, { spin: TAU, turn: TAU }]],
   },
   talon: {
-    equip: (t) => pose({ x: 0.6 * (1 - ease(t)), rot: TAU * (1 - ease(t)) }),
-    attack: (t) => pose({ x: -0.95 * arc(t), y: 0.35 * arc(t), rot: -1.8 * arc(t) }),
-    inspect: (t) => pose({ x: -0.5 * arc(t), y: -0.3 * arc(t), rot: -TAU * 3 * ease(t), flip: Math.cos(TAU * t) }),
+    equip: [[0, { x: 0.5, y: 0.6, spin: TAU }], [0.65, { x: -0.05, y: -0.08, spin: 0.3 }, 'out'], [1, {}]],
+    attack: [hook, claw],
+    // Reverse grip: flip out to a forward hold on the ring, show it, flick back.
+    inspect: [[0, {}], [0.18, { x: -0.5, y: -0.3, rot: -0.3 }, 'out'], [0.36, { x: -0.5, y: -0.35, rot: -0.1, spin: -PI }, 'in'],
+      [0.55, { x: -0.55, y: -0.36, rot: 0.3, spin: -PI, turn: PI }], [0.7, { x: -0.55, y: -0.36, rot: 0.3, spin: -PI, turn: PI }],
+      [0.88, { x: -0.3, y: -0.2, spin: -TAU }, 'out'], [1, { spin: -TAU }]],
   },
 };
 
-export const knifePose = (model: KnifeModel, anim: KnifeAnim, t: number): Pose =>
-  MOVES[model][anim](Math.max(0, Math.min(1, t)));
+/** The pose of one hand. `n` counts swings; `side` 1 is the second shadow dagger. */
+export function knifePose(model: KnifeModel, anim: KnifeAnim, t: number, n = 0, side = 0): Pose {
+  const moves = MOVES[model];
+  if (model === 'daggers') {
+    // Alternating stabs: the idle hand stays home. The inspect runs a beat behind on the second hand.
+    if (anim === 'attack' && n % 2 !== side) return { ...REST };
+    if (anim === 'inspect' && side) t = Math.max(0, t * 1.12 - 0.12);
+  }
+  return sample(REST, anim === 'attack' ? moves.attack[n % moves.attack.length] : moves[anim], t);
+}
+
+export const knifePoses = (model: KnifeModel, anim: KnifeAnim, t: number, n = 0): Pose[] =>
+  (model === 'daggers' ? [0, 1] : [0]).map((side) => knifePose(model, anim, t, n, side));

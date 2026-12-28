@@ -35,9 +35,25 @@ test('knives are cosmetic only, and each moves its own way', () => {
   for (const anim of ['equip', 'attack', 'inspect'] as const) {
     const seen = new Set(KNIFE_MODELS.map((m) => JSON.stringify([0.2, 0.45, 0.7].map((t) => knifePose(m.id, anim, t)))));
     assert.equal(seen.size, KNIFE_MODELS.length, anim);
-    for (const m of KNIFE_MODELS) { // ends at rest, so nothing snaps
-      const p = knifePose(m.id, anim, 1);
-      for (const v of [p.x, p.y, p.fold, Math.sin(p.rot), Math.cos(p.rot) - 1, p.flip - 1]) assert.ok(Math.abs(v) < 1e-9, `${m.id} ${anim}`);
+    for (const m of KNIFE_MODELS) { // every variant and both daggers end at rest, so nothing snaps
+      for (const n of [0, 1]) for (const side of [0, 1]) atRest(knifePose(m.id, anim, 1, n, side), `${m.id} ${anim}`);
     }
   }
 });
+
+test('attacks start from the rest pose and strike early, and daggers alternate hands', () => {
+  for (const { id } of KNIFE_MODELS) {
+    for (const n of [0, 1]) {
+      atRest(knifePose(id, 'attack', 0, n, id === 'daggers' ? n : 0), `${id} start`);
+      const hit = knifePose(id, 'attack', 0.22, n, id === 'daggers' ? n : 0);
+      assert.ok(Math.hypot(hit.x, hit.y) > 0.3, `${id} has struck by 0.22`);
+    }
+  }
+  atRest(knifePose('daggers', 'attack', 0.3, 0, 1), 'the other hand stays home');
+});
+
+/** All zero, allowing whole turns on the angles. */
+function atRest(p: ReturnType<typeof knifePose>, what: string): void {
+  for (const v of [p.x, p.y, p.fold]) assert.ok(Math.abs(v) < 1e-9, what);
+  for (const a of [p.rot, p.spin, p.turn, p.bite]) assert.ok(Math.abs(Math.sin(a)) < 1e-9 && Math.cos(a) > 0.999, what);
+}

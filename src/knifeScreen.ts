@@ -1,6 +1,7 @@
 // The knife inventory, opened from the main menu. One 356x262 layout that fits every buffer size.
-import { availableSkins, equip, KNIFE_MODELS, KNIFE_SKINS, loadout, type KnifeAnim, type Loadout } from './knives.ts';
-import { drawKnife } from './knifeArt.ts';
+import { availableSkins, equip, KNIFE_MODELS, KNIFE_SKINS, knifePoses, loadout, type KnifeAnim, type Loadout } from './knives.ts';
+import { drawHeldKnife, drawKnife } from './knifeArt.ts';
+import { blender, KNIFE_TIME } from './viewmodel.ts';
 import { hires } from './hires.ts';
 import { drawConfetti, type Button, type Item } from './screens.ts';
 import { neonBox, text, textWidth } from './text.ts';
@@ -12,9 +13,10 @@ let view: Loadout = loadout();
 let anim: KnifeAnim = 'equip';
 let started = 0;
 let now = 0;
+let swings = 0; // successive previews cycle the attack variants, as in the game
+const blends = [blender(), blender()];
 
-const show = (next: KnifeAnim) => { anim = next; started = now; };
-const DURATION: Record<KnifeAnim, number> = { equip: 0.6, attack: 0.45, inspect: 1.8 };
+const show = (next: KnifeAnim) => { anim = next; started = now; if (next === 'attack') swings++; };
 
 export function openKnives(): void {
   view = { ...loadout() };
@@ -59,7 +61,7 @@ export function drawKnives(g: Ctx, t: number, calm: boolean, selected: number): 
   KNIFE_MODELS.forEach((m, i) => {
     const x = left + (i % 4) * 56, y = top + 35 + Math.floor(i / 4) * 42;
     card(x, y, 52, 39, m.id === view.model);
-    knives.push((k) => drawKnife(k, { model: m.id, skin: view.skin }, x + 26, y + 16, 34, { anim: 'equip', t: 1, time }, 0.25));
+    knives.push((k) => drawKnife(k, { model: m.id, skin: view.skin }, x + 26, y + 16, 34, time, 0.25));
     text(g, m.short, x + 26, y + 29, 1, '#e4dcff', 'center');
     if (m.id === worn.model) tick(x + 43, y + 3);
   });
@@ -67,22 +69,22 @@ export function drawKnives(g: Ctx, t: number, calm: boolean, selected: number): 
   skins.forEach((s, i) => {
     const x = left + (i % 4) * 56, y = top + 132 + Math.floor(i / 4) * 32;
     card(x, y, 52, 29, s.id === view.skin);
-    knives.push((k) => drawKnife(k, { model: view.model, skin: s.id }, x + 26, y + 15, 32, { anim: 'equip', t: 1, time }, 0.25));
+    knives.push((k) => drawKnife(k, { model: view.model, skin: s.id }, x + 26, y + 15, 32, time, 0.25));
     if (s.id === worn.skin) tick(x + 43, y + 3);
   });
 
   const px = left + 228, pw = 128;
   neonBox(g, px, top + 35, pw, 160, 'rainbow', hue);
-  const elapsed = (t - started) / DURATION[anim];
-  // After the chosen animation the preview idles with a slow turn and replays nothing.
-  const idle = elapsed >= 1 && !calm ? Math.sin(t * 1.3) * 0.12 : 0;
+  // Same poses, durations and interruption blend as in play. Real time, so `calm` does not freeze it.
+  const elapsed = Math.min(1, (t - started) / KNIFE_TIME[anim]);
+  const poses = knifePoses(view.model, anim, elapsed, swings).map((p, i) =>
+    blends[i](`${view.model} ${anim} ${started}`, t, p, ['rot', 'spin', 'turn', 'bite', 'fold']));
   knives.push((k) => {
     k.save();
     k.beginPath();
-    k.rect(px + 1, top + 36, pw - 2, 126);
+    k.rect(px + 1, top + 36, pw - 2, 122);
     k.clip();
-    drawKnife(k, view, px + pw / 2 + (anim === 'equip' || elapsed >= 1 ? 0 : 14), top + 100, 96,
-      { anim, t: Math.min(1, elapsed), time }, 0.35 + idle);
+    drawHeldKnife(k, view, poses, px + pw / 2 - (poses.length > 1 ? 0 : 26), top + 160, poses.length > 1 ? 130 : 165, time);
     k.restore();
   });
   const names = [KNIFE_MODELS.find((m) => m.id === view.model)!.name, KNIFE_SKINS.find((s) => s.id === view.skin)!.name];
