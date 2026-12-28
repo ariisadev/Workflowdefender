@@ -1,14 +1,15 @@
 import { floorTexel, hazardThings } from './hazards.ts';
 import type { Enemy, GameState, WeaponKind } from './types.ts';
-import { drawHeldKnife } from './knifeArt.ts';
+import { drawHeldKnife, skinTexture } from './knifeArt.ts';
 import { knifePoses, loadout } from './knives.ts';
 import { drawGun } from './gunArt.ts';
 import { GUN_ANGLES, gunPose } from './gunAnim.ts';
 import { actionOf, blender, current, type Action } from './viewmodel.ts';
+import { drawWeaponSprite } from './weaponAtlas.ts';
 import { FAKE_LABEL } from './jonkler.ts';
 import { castRay } from './map.ts';
 import { isCustom, sprite, type SpriteName } from './sprites.ts';
-import { ENEMIES, HYPER_SPEED, WALL_HEIGHT } from './config.ts';
+import { BLAST, ENEMIES, HYPER_SPEED, WALL_HEIGHT } from './config.ts';
 import { flatten, hires } from './hires.ts';
 import { hsl, makeCanvas, neonBox, rainbow, text, textWidth } from './text.ts';
 
@@ -268,6 +269,37 @@ export function renderWorld(g: Ctx, s: GameState): void {
 
   const things: { depth: number; draw: () => void }[] = [];
   const bubbles: { e: Enemy; sx: number; sy: number; depth: number }[] = [];
+  for (const corpse of s.corpses) {
+    const { sx, depth } = project(corpse.x, corpse.y);
+    if (depth < 0.15) continue;
+    const squash = corpse.style === 'flatten' ? Math.min(1, corpse.age / 0.2) : 0;
+    const img = crisp(sprite(corpse.enraged ? `${corpse.kind}-enraged` : corpse.kind));
+    const h = ENEMIES[corpse.kind].height * (1 - 0.86 * squash) * focal / depth;
+    const w = h * img.width / img.height * (1 + 8 * squash);
+    const y = screenY(corpse.z, depth) - h / 2;
+    const radius = Math.hypot(w, h) / 2 + 1;
+    const first = Math.max(0, Math.floor(sx - radius));
+    const last = Math.min(W, Math.ceil(sx + radius));
+    if (first >= last) continue;
+    things.push({ depth, draw: () => {
+      const out = hires(g, sx - radius, y - radius, radius * 2, radius * 2);
+      out.save();
+      out.beginPath();
+      for (let x = first; x < last;) {
+        if (zbuf[x] <= depth) { x++; continue; }
+        const start = x++;
+        while (x < last && zbuf[x] > depth) x++;
+        out.rect(start, y - radius, x - start, radius * 2);
+      }
+      out.clip();
+      out.globalAlpha = Math.min(1, (BLAST.corpseTime - corpse.age) / 0.25);
+      out.translate(sx, y);
+      out.rotate(corpse.angle);
+      out.drawImage(img, -w / 2, -h / 2, w, h);
+      out.restore();
+    } });
+  }
+
   for (const e of s.enemies) {
     const { depth, sx } = project(e.x, e.y);
     if (depth < 0.15) continue;
@@ -413,7 +445,7 @@ function speedLines(g: Ctx, W: number, H: number, speed: number): void {
 /** Muzzle flash per weapon: size in pixels at 270 lines, number of blocks, hue (null = random). */
 const WEAPON_LOOK: Record<WeaponKind, { flash: number; blocks: number; hue: number | null }> = {
   pistol: { flash: 20, blocks: 5, hue: null },
-  shotgun: { flash: 38, blocks: 9, hue: 35 },
+  shotgun: { flash: 60, blocks: 9, hue: 35 },
   smg: { flash: 14, blocks: 4, hue: 190 },
   revolver: { flash: 32, blocks: 6, hue: 300 },
   machinegun: { flash: 28, blocks: 7, hue: 45 },
@@ -434,6 +466,7 @@ function viewmodel(g: Ctx, s: GameState, W: number, H: number): void {
     roll: (p.sliding ? -0.2 : 0) * bob,
   };
   const scale = Math.min(H, W * 0.8) / 270; // portrait screens shrink the hands instead of stretching them
+  if (!isCustom(s.weapon === 'knife' ? `knife-${loadout().model}` : `weapon-${s.weapon}`) && rendered(g, s, action, W, H, scale, move)) return;
   if (s.weapon === 'knife') knife(hires(g), s, memory, action, W, H, scale, move);
   else if (isCustom(`weapon-${s.weapon}`)) customWeapon(g, s, s.weapon, W, H, move);
   else weapon(g, s, s.weapon, memory, action, W, H, scale, move);
@@ -441,6 +474,22 @@ function viewmodel(g: Ctx, s: GameState, W: number, H: number): void {
 
 type Hands = ReturnType<typeof newHands>;
 interface Move { x: number; y: number; roll: number }
+
+/** The pre-rendered sprites, on the same clocks as the drawn art. False until (or unless) there is an atlas. */
+function rendered(g: Ctx, s: GameState, action: Action, W: number, H: number, scale: number, move: Move): boolean {
+  const worn = s.weapon === 'knife' ? loadout() : null;
+  if (worn && isCustom(`knife-${worn.model}-${worn.skin}`)) return false;
+  let [anim, t]: [string, number] = current(s.raising, action, s.inspect);
+  if (s.reload && s.raising <= 0) [anim, t] = ['reload', 1 - s.reload.left / s.reload.total];
+  const sharp = hires(g);
+  sharp.save();
+  sharp.translate(W / 2 + move.x * scale, H + move.y * scale);
+  sharp.rotate(move.roll);
+  const drawn = drawWeaponSprite(sharp, { name: worn?.model ?? s.weapon, skin: worn?.skin, texture: worn && skinTexture(worn.skin, s.reduced ? 0 : s.time), anim, t, n: action.n, time: s.reduced ? 0 : s.time }, 0, 0, scale);
+  if (drawn?.muzzle && s.weapon !== 'knife') muzzle(sharp, s, s.weapon, ...drawn.muzzle, scale * 0.8);
+  sharp.restore();
+  return !!drawn;
+}
 
 function knife(g: Ctx, s: GameState, memory: Hands, action: Action, W: number, H: number, scale: number, move: Move): void {
   const worn = loadout();
@@ -464,7 +513,24 @@ function weapon(g: Ctx, s: GameState, kind: WeaponKind, memory: Hands, action: A
   const sharp = hires(g);
   const cam = { f: 270 * scale, cx: W / 2 + move.x * scale, cy: H - 135 * scale + move.y * scale };
   const { muzzle: [mx, my], scale: depth } = drawGun(sharp, cam, kind, { ...pose, roll: pose.roll + move.roll });
-  if (s.flash > 0) flash(sharp, s, kind, mx, my, depth / 4);
+  muzzle(sharp, s, kind, mx, my, depth / 4);
+}
+
+function muzzle(g: Ctx, s: GameState, kind: WeaponKind, x: number, y: number, scale: number): void {
+  if (kind === 'shotgun' && s.blast && !s.reduced) {
+    const t = s.blast.age / BLAST.time;
+    g.save();
+    g.fillStyle = '#c9bad9';
+    for (let i = 0; i < 4; i++) {
+      const r = (4 + 13 * t + i) * scale;
+      g.globalAlpha = 0.16 * (1 - t) * (1 - i * 0.17);
+      g.beginPath();
+      g.ellipse(x - (10 + i * 8) * t * scale, y - (14 + i * 8) * t * scale, r, r * 0.65, -0.5, 0, Math.PI * 2);
+      g.fill();
+    }
+    g.restore();
+  }
+  if (s.flash > 0) flash(g, s, kind, x, y, scale);
 }
 
 /** A many-pointed star at the muzzle, with a white core. */
@@ -499,7 +565,7 @@ function customWeapon(g: Ctx, s: GameState, kind: WeaponKind, W: number, H: numb
   g.translate(x - look * W * 0.12, y - look * H * 0.08);
   g.rotate(0.44 + s.recoil * 0.22 - reload * 0.5 + look * (0.7 + Math.sin(s.inspect * 14) * 0.12) + move.roll);
   g.drawImage(img, 0, 0, width, (img.height * width) / img.width);
-  if (firing) flash(g, s, kind, 0, (14 * width) / img.width / 2.5, H / 270);
+  muzzle(g, s, kind, 0, (14 * width) / img.width / 2.5, H / 270);
   g.restore();
 }
 

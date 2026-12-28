@@ -5,5 +5,10 @@ music/*
 !music/README.md
 !music/RECOMMENDATIONS.md
 
+# Weapon models and renders you may use but not redistribute; never imported by the build
+/local-assets/
+
 # Local visual references
 /references/
+
+/tools/weapons/__pycache__/

@@ -1,8 +1,10 @@
 // The knife inventory, opened from the main menu. One 356x262 layout that fits every buffer size.
 import { availableSkins, equip, KNIFE_MODELS, KNIFE_SKINS, knifePoses, loadout, type KnifeAnim, type Loadout } from './knives.ts';
-import { drawHeldKnife, drawKnife } from './knifeArt.ts';
+import { drawHeldKnife, drawKnife, skinTexture } from './knifeArt.ts';
 import { blender, KNIFE_TIME } from './viewmodel.ts';
 import { hires } from './hires.ts';
+import { isCustom } from './sprites.ts';
+import { drawWeaponSprite } from './weaponAtlas.ts';
 import { drawConfetti, type Button, type Item } from './screens.ts';
 import { neonBox, text, textWidth } from './text.ts';
 
@@ -84,7 +86,11 @@ export function drawKnives(g: Ctx, t: number, calm: boolean, selected: number): 
     k.beginPath();
     k.rect(px + 1, top + 36, pw - 2, 122);
     k.clip();
-    drawHeldKnife(k, view, poses, px + pw / 2 - (poses.length > 1 ? 0 : 26), top + 160, poses.length > 1 ? 130 : 165, time);
+    // The same sprites as in play, framed on the hand; drawn art for knives without them.
+    const zoom = 0.62, q = { name: view.model, skin: view.skin, texture: skinTexture(view.skin, time), anim, t: elapsed, n: swings, time };
+    if (isCustom(`knife-${view.model}`) || isCustom(`knife-${view.model}-${view.skin}`)
+      || !drawWeaponSprite(k, q, px + pw / 2 - 90 * zoom, top + 158, zoom))
+      drawHeldKnife(k, view, poses, px + pw / 2 - (poses.length > 1 ? 0 : 26), top + 160, poses.length > 1 ? 130 : 165, time);
     k.restore();
   });
   const names = [KNIFE_MODELS.find((m) => m.id === view.model)!.name, KNIFE_SKINS.find((s) => s.id === view.skin)!.name];

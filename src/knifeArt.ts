@@ -156,6 +156,14 @@ function paint(skin: KnifeSkin, t: number): void {
   }
 }
 
+/** The finish as a texture, for tinting the rendered knife sprites. Null for plain steel. */
+export function skinTexture(skin: KnifeSkin, t: number): HTMLCanvasElement | HTMLImageElement | null {
+  if (isCustom(`skin-${skin}`)) return sprite(`skin-${skin}`);
+  if (skin === 'steel') return null;
+  paint(skin, t);
+  return skinCanvas;
+}
+
 const OUTLINE = '#08040f';
 
 /** Stroke SVG path data. */
