@@ -265,3 +265,7 @@ export function drawSandboxPanel(
   text(g, 'N spawn B crush H mood J power K clear [ ] time', c, y + 256, 1, '#8f86b0', 'center');
   return buttons;
 }
+
+export function isSurvivalBest(s: Pick<GameState, 'sandbox' | 'score'>, best: number): boolean {
+  return !s.sandbox && s.score > best;
+}

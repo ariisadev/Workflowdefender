@@ -6,7 +6,7 @@ import { isWall } from './map.ts';
 import { newGame } from './game.ts';
 import { movePlayer } from './movement.ts';
 import {
-  newArena, orderGroup, refill, SANDBOX, sandboxItems, sandboxKey, sandboxSteps, updateSandbox, wander, type Device,
+  isSurvivalBest, newArena, orderGroup, refill, SANDBOX, sandboxItems, sandboxKey, sandboxSteps, updateSandbox, wander, type Device,
 } from './sandbox.ts';
 import type { Enemy, EnemyKind, Input } from './types.ts';
 
@@ -151,4 +151,11 @@ test('the panel drives the arena, and a reset keeps settings but not statistics'
   assert.deepEqual([fresh.kind, fresh.group, fresh.speed, fresh.hostile], ['opus', 5, 0.5, false]);
   assert.deepEqual(fresh.stats, { spawned: 0, launched: 0, shredded: 0 });
   assert.ok(Math.abs(Math.hypot(...wander(spawn('haiku', 12, 13), 3)) - 1) < 1e-9);
+});
+
+test('sandbox scores cannot become survival records', () => {
+  const s = newGame({ mode: 'bypass', seed: 'TEST', reduced: true, sandbox: true });
+  s.score = 800;
+  assert.equal(isSurvivalBest(s, 100), false);
+  assert.equal(isSurvivalBest({ sandbox: null, score: 800 }, 100), true);
 });

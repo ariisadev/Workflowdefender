@@ -23,7 +23,10 @@ const POWER: Record<PowerKind, [string, number, number]> = {
 export const USE_BUTTON = 10;
 
 /** Returns the tappable answers of an open approval prompt, and the pick-up prompt. */
-export function drawHud(g: Ctx, s: GameState): Button[] {
+export const TOUCH_ACTIONS = ['slide', 'reload', 'knife', 'inspect', 'drop'] as const;
+export const TOUCH_BUTTON = 20;
+
+export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
   const W = g.canvas.width, H = g.canvas.height, hue = s.time * (s.reduced ? 15 : 60);
 
   // Upper left
@@ -111,7 +114,17 @@ export function drawHud(g: Ctx, s: GameState): Button[] {
     g.fillStyle = hsl(hue * 2 + i * 90, 65);
     g.fillRect(cx + x, cy + dy, w, h);
   });
-  return [...drawPrompt(g, s, hue), ...drawUse(g, s, hue)];
+  const buttons = [...drawPrompt(g, s, hue), ...drawUse(g, s, hue)];
+  if (touch) {
+    const w = 56, y = H - 24;
+    TOUCH_ACTIONS.forEach((action, i) => {
+      const x = Math.round((W - TOUCH_ACTIONS.length * w) / 2) + i * w;
+      neonBox(g, x, y, w - 2, 22, 255, hue);
+      text(g, action.toUpperCase(), x + (w - 2) / 2, y + 7, 1, '#fff', 'center');
+      buttons.push({ x, y, w: w - 2, h: 22, id: TOUCH_BUTTON + i });
+    });
+  }
+  return buttons;
 }
 
 function drawUse(g: Ctx, s: GameState, hue: number): Button[] {

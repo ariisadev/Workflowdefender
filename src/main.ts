@@ -1,10 +1,10 @@
-import { drawSandboxPanel, sandboxItems, sandboxKey, sandboxSteps, type Sandbox } from './sandbox.ts';
+import { drawSandboxPanel, isSurvivalBest, sandboxItems, sandboxKey, sandboxSteps, type Sandbox } from './sandbox.ts';
 import type { GameState, Input, ModeKind } from './types.ts';
 import { activatePower, newGame, update } from './game.ts';
 import { normalizeSeed, randomSeed } from './map.ts';
 import { MODE_ORDER, MODES } from './config.ts';
 import { present, renderWorld, resizeRenderer } from './render.ts';
-import { drawDeath, drawHud, drawMenu, drawPage, USE_BUTTON, type Button, type Item } from './screens.ts';
+import { drawDeath, drawHud, drawMenu, drawPage, TOUCH_ACTIONS, TOUCH_BUTTON, USE_BUTTON, type Button, type Item } from './screens.ts';
 import { drawKnives, knifeItems, openKnives } from './knifeScreen.ts';
 import { loadSprites } from './sprites.ts';
 import { musicStatus, play, setMood, setVolumes, unlockAudio } from './audio.ts';
@@ -212,6 +212,7 @@ const keys = new Set<string>();
 let mouseTurn = 0, mousePitch = 0, mouseFire = false;
 let tapped = false; // a click shorter than one frame still fires
 let hopped = false, reload = false, digit = 0, cycle = 0; // one-frame presses
+let touchSlide = false;
 let use = false, drop = false, inspect = false, knife = false;
 let wheelAt = 0;
 let stick: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
@@ -221,6 +222,7 @@ let touchedAt = -Infinity; // touches also emit fake mouse events
 function clearInput(): void {
   keys.clear();
   mouseTurn = mousePitch = digit = cycle = 0;
+  touchSlide = false;
   mouseFire = tapped = hopped = reload = use = drop = inspect = knife = false;
   stick = look = null;
 }
@@ -290,7 +292,13 @@ screen.addEventListener('pointerdown', (e) => {
     return;
   }
   const answer = hit(e);
-  if (answer?.id === USE_BUTTON) use = true;
+  const action = answer && TOUCH_ACTIONS[answer.id - TOUCH_BUTTON];
+  if (action === 'slide') touchSlide = true;
+  else if (action === 'reload') reload = true;
+  else if (action === 'knife') knife = true;
+  else if (action === 'inspect') inspect = true;
+  else if (action === 'drop') drop = true;
+  else if (answer?.id === USE_BUTTON) use = true;
   else if (answer) digit = answer.id;
   else if (e.clientY < innerHeight * 0.07) pause();
   else if (e.clientX < innerWidth / 2 && !stick) stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
@@ -338,11 +346,11 @@ function readInput(dt: number): Input {
     pitch: mousePitch + axis('ArrowUp', 'ArrowDown') * KEY_TURN * 0.6 * dt,
     fire: tapped || mouseFire || keys.has('KeyF') || look !== null,
     jump: hopped || keys.has('Space'),
-    slide: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
+    slide: touchSlide || keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
     reload, cycle, digit, use, drop, inspect, knife,
   };
   mouseTurn = mousePitch = digit = cycle = 0;
-  tapped = hopped = reload = use = drop = inspect = knife = false;
+  touchSlide = tapped = hopped = reload = use = drop = inspect = knife = false;
   return input;
 }
 
@@ -364,7 +372,7 @@ function tick(now: number): void {
       mode = 'dead';
       open('main');
       diedAt = now;
-      isBest = !state.sandbox && state.score > (best[state.mode] ?? 0);
+      isBest = isSurvivalBest(state, best[state.mode] ?? 0);
       if (isBest) { best[state.mode] = state.score; save(); }
       document.exitPointerLock(); // cursor back for the buttons
     }
@@ -374,7 +382,7 @@ function tick(now: number): void {
 
   const calm = settings.reduced;
   if (state) renderWorld(g, state);
-  if (state && mode === 'play') buttons = drawHud(g, state);
+  if (state && mode === 'play') buttons = drawHud(g, state, touchedAt > -Infinity || matchMedia('(pointer: coarse)').matches);
   else if (page === 'knives') buttons = drawKnives(g, t, calm, selected);
   else if (page !== 'main') {
     const [title, lines] = PAGES[page]();
