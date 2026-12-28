@@ -3,7 +3,7 @@ import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 /** Raise this whenever a change to maps, balance or simulation makes old speedrun times unfair. */
-export const GAME_VERSION = '3';
+export const GAME_VERSION = '4';
 /** Seconds per simulation step. Same as the movement substep, so nothing depends on the frame rate. */
 export const STEP = 1 / 240;
 
@@ -187,14 +187,13 @@ export const COURSE = {
   rest: 1.5,
 };
 
-export const RAGE = { speed: 1.45, hp: 1.6, damage: 1.5, /** Permanent, per ignored prompt. */ perIgnored: 0.05 };
+export const RAGE = { spawnChance: 0.12, speed: 1.45, hp: 1.6, damage: 1.5, /** Permanent, per ignored prompt. */ perIgnored: 0.05 };
 
 export interface ModeStats {
   label: string;
   blurb: string;
   /** Seconds between approval prompts, or null for none. */
   promptEvery: [number, number] | null;
-  promptLimit: number;
   /** Scales enemy speed and attack rate. */
   aggression: number;
   enemyHp: number;
@@ -214,27 +213,27 @@ export interface ModeStats {
 export const MODES: Record<ModeKind, ModeStats> = {
   bypass: {
     label: 'BYPASS PERMISSIONS', blurb: 'no prompts. extra ammo. subagents are sleepy',
-    promptEvery: null, promptLimit: 10, aggression: 0.75, enemyHp: 0.85, enemyDamage: 0.6, spawn: 0.7,
+    promptEvery: null, aggression: 0.75, enemyHp: 0.85, enemyDamage: 0.6, spawn: 0.7,
     levelTime: 34, supplies: 1.6, respawn: 16, ragePenalty: 1, score: 0.5,
   },
   acceptEdits: {
     label: 'ACCEPT EDITS', blurb: 'the normal amount of suffering',
-    promptEvery: [50, 70], promptLimit: 12, aggression: 1, enemyHp: 1, enemyDamage: 1, spawn: 1,
+    promptEvery: [50, 70], aggression: 1, enemyHp: 1, enemyDamage: 1, spawn: 1,
     levelTime: 27, supplies: 1, respawn: 24, ragePenalty: 1, score: 1,
   },
   default: {
     label: 'DEFAULT', blurb: 'asks before everything. everything.',
-    promptEvery: [26, 34], promptLimit: 10, aggression: 1.15, enemyHp: 1, enemyDamage: 1.15, spawn: 1.15,
+    promptEvery: [26, 34], aggression: 1.15, enemyHp: 1, enemyDamage: 1.15, spawn: 1.15,
     levelTime: 24, supplies: 0.75, respawn: 32, ragePenalty: 1.2, score: 1.5,
   },
   plan: {
     label: 'PLAN MODE', blurb: 'constant questions. nothing gets done. u die',
-    promptEvery: [15, 22], promptLimit: 8, aggression: 1.3, enemyHp: 1.25, enemyDamage: 1.3, spawn: 1.25,
+    promptEvery: [15, 22], aggression: 1.3, enemyHp: 1.25, enemyDamage: 1.3, spawn: 1.25,
     levelTime: 22, supplies: 0.55, respawn: 42, ragePenalty: 1.7, score: 2.25,
   },
   dontAsk: {
     label: 'DONT ASK', blurb: 'no questions. only violence. escalating',
-    promptEvery: null, promptLimit: 10, aggression: 1.45, enemyHp: 1.05, enemyDamage: 1.35, spawn: 1.7,
+    promptEvery: null, aggression: 1.45, enemyHp: 1.05, enemyDamage: 1.35, spawn: 1.7,
     levelTime: 15, supplies: 0.6, respawn: 38, ragePenalty: 1, score: 2.5,
   },
 };

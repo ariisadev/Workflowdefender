@@ -1,4 +1,4 @@
-# Original proof-of-concept models (gloved hands, pistol, butterfly knife), authored for this project.
+# Original proof-of-concept models (pistol and butterfly knife), authored for this project.
 # Camera sits at the origin looking down +Y; X is right, Z is up. Each builder returns pose(clip, t).
 import math
 
@@ -14,10 +14,27 @@ def material(name, color, rough=0.5, metal=0.0):
         return m
     m = bpy.data.materials.new(name)
     m.use_nodes = True
-    b = m.node_tree.nodes['Principled BSDF']
-    b.inputs['Base Color'].default_value = (*color, 1)
-    b.inputs['Roughness'].default_value = rough
-    b.inputs['Metallic'].default_value = metal
+    nodes, links = m.node_tree.nodes, m.node_tree.links
+    diffuse = nodes.new('ShaderNodeBsdfDiffuse')
+    diffuse.inputs['Color'].default_value = (0.7, 0.7, 0.7, 1)
+    shade = nodes.new('ShaderNodeShaderToRGB')
+    ramp = nodes.new('ShaderNodeValToRGB')
+    ramp.color_ramp.interpolation = 'CONSTANT'
+    for pos, value in [(0, 0.36), (0.19, 0.67), (0.46, 1.0)]:
+        element = ramp.color_ramp.elements[0] if pos == 0 else (
+            ramp.color_ramp.elements[-1] if pos == 0.46 else ramp.color_ramp.elements.new(pos))
+        element.position, element.color = pos, (value, value, value, 1)
+    paint = nodes.new('ShaderNodeMixRGB')
+    paint.name = 'Cartoon Color'
+    paint.blend_type = 'MULTIPLY'
+    paint.inputs[0].default_value = 1
+    paint.inputs[1].default_value = (*color, 1)
+    emission = nodes.new('ShaderNodeEmission')
+    links.new(diffuse.outputs[0], shade.inputs[0])
+    links.new(shade.outputs[0], ramp.inputs[0])
+    links.new(ramp.outputs[0], paint.inputs[2])
+    links.new(paint.outputs[0], emission.inputs[0])
+    links.new(emission.outputs[0], nodes['Material Output'].inputs['Surface'])
     return m
 
 
@@ -58,51 +75,16 @@ def prism(name, outline, width, parent, mat, bevel=0.02):
     return mesh(name, verts, faces, parent, mat, bevel)
 
 
-def capsules(name, chains, parent, mat, voxel=0.028):
-    """One organic surface from chains of (point, radius): spheres along each segment, then remeshed."""
-    import bmesh
-    bm = bmesh.new()
-    for chain in chains:
-        for (a, ra), (b, rb) in zip(chain, chain[1:]):
-            a, b = Vector(a), Vector(b)
-            steps = max(2, int((b - a).length / (min(ra, rb) * 0.35)) + 1)
-            for i in range(steps + 1):
-                f = i / steps
-                made = bmesh.ops.create_icosphere(bm, subdivisions=2, radius=ra + (rb - ra) * f)
-                bmesh.ops.translate(bm, verts=made['verts'], vec=a.lerp(b, f))
-    data = bpy.data.meshes.new(name)
-    bm.to_mesh(data)
-    bm.free()
-    obj = link(bpy.data.objects.new(name, data), parent, mat)
-    remesh = obj.modifiers.new('remesh', 'REMESH')
-    remesh.mode, remesh.voxel_size, remesh.use_smooth_shade = 'VOXEL', voxel, True
-    smooth = obj.modifiers.new('smooth', 'SMOOTH')
-    smooth.factor, smooth.iterations = 0.6, 4
-    return obj
-
-
 def materials():
     return dict(
-        glove=material('glove', (0.035, 0.028, 0.06), 0.62),
-        pad=material('pad', (0.012, 0.01, 0.022), 0.8),
-        sleeve=material('sleeve', (0.085, 0.032, 0.17), 0.85),
-        cuff=material('cuff', (0.02, 0.55, 0.45), 0.6),
-        steel=material('steel', (0.11, 0.115, 0.14), 0.34, 0.85),
-        polymer=material('polymer', (0.022, 0.022, 0.028), 0.55),
-        bright=material('bright', (0.55, 0.57, 0.62), 0.25, 1.0),
+        steel=material('steel', (0.02, 0.72, 0.96), 0.34, 0.85),
+        polymer=material('polymer', (0.55, 0.06, 0.74), 0.55),
+        bright=material('bright', (0.84, 0.95, 1.0), 0.25, 1.0),
         dark=material('dark', (0.006, 0.006, 0.008), 0.9),
         accent=material('accent', (1.0, 0.55, 0.03), 0.4),
         # Anything using the 'skin' material is written to the mask sheet and takes the knife finish in game.
-        skin=material('skin', (0.62, 0.64, 0.7), 0.3, 0.9),
+        skin=material('skin', (0.72, 0.82, 0.98), 0.3, 0.9),
     )
-
-
-def forearm(parent, m, wrist, elbow):
-    wrist, elbow = Vector(wrist), Vector(elbow)
-    mid = wrist.lerp(elbow, 0.22)
-    capsules('cuff', [[(wrist.lerp(elbow, 0.1), 0.245), (mid, 0.265)]], parent, m['cuff'])
-    capsules('sleeve', [[(mid, 0.3), (elbow, 0.52)]], parent, m['sleeve'], 0.045)
-    capsules('wrist', [[(wrist, 0.22), (wrist.lerp(elbow, 0.14), 0.235)]], parent, m['glove'])
 
 
 def ease(keys, t):
@@ -123,17 +105,17 @@ def pistol():
     m = materials()
     root = empty('root')
     gun = empty('gun', root)
-    # y forward, z up, origin at the web of the shooting hand.
+    # y forward, z up, origin at the top of the grip.
     slide = empty('slide', gun)
-    prism('slide', [(-0.3, 0.2), (-0.3, 0.46), (-0.24, 0.52), (1.3, 0.52), (1.4, 0.44), (1.4, 0.2)], 0.3, slide, m['steel'], 0.035)
+    prism('slide', [(-0.3, 0.2), (-0.3, 0.46), (-0.24, 0.52), (1.3, 0.52), (1.4, 0.44), (1.4, 0.2)], 0.36, slide, m['steel'], 0.065)
     for i in range(5):
-        prism('serration', [(-0.22 + i * 0.07, 0.24), (-0.22 + i * 0.07, 0.48), (-0.19 + i * 0.07, 0.48), (-0.19 + i * 0.07, 0.24)], 0.312, slide, m['dark'], 0.004)
+        prism('serration', [(-0.22 + i * 0.07, 0.24), (-0.22 + i * 0.07, 0.48), (-0.19 + i * 0.07, 0.48), (-0.19 + i * 0.07, 0.24)], 0.372, slide, m['dark'], 0.004)
     prism('port', [(0.35, 0.36), (0.35, 0.527), (0.75, 0.527), (0.75, 0.36)], 0.2, slide, m['dark'], 0.008)
     prism('rearsight', [(-0.24, 0.5), (-0.24, 0.6), (-0.12, 0.6), (-0.1, 0.5)], 0.2, slide, m['polymer'], 0.01)
     prism('notch', [(-0.245, 0.55), (-0.245, 0.62), (-0.1, 0.62), (-0.1, 0.55)], 0.06, slide, m['dark'], 0.0)
     prism('frontsight', [(1.2, 0.51), (1.22, 0.6), (1.29, 0.6), (1.32, 0.51)], 0.05, slide, m['accent'], 0.006)
     prism('muzzle', [(1.39, 0.27), (1.39, 0.41), (1.42, 0.41), (1.42, 0.27)], 0.13, slide, m['dark'], 0.05)
-    prism('stripe', [(0.82, 0.3), (0.82, 0.34), (1.3, 0.34), (1.3, 0.3)], 0.31, slide, m['accent'], 0.004)
+    prism('stripe', [(0.82, 0.3), (0.82, 0.34), (1.3, 0.34), (1.3, 0.3)], 0.37, slide, m['accent'], 0.004)
     prism('frame', [(-0.34, 0.2), (1.32, 0.2), (1.32, 0.06), (0.62, 0.02), (0.55, -0.02), (0.02, -0.02), (-0.34, 0.1)], 0.28, gun, m['polymer'], 0.03)
     prism('grip', [(0.26, 0.04), (-0.26, 0.08), (-0.58, -0.86), (-0.5, -0.92), (-0.1, -0.92)], 0.27, gun, m['polymer'], 0.06)
     prism('guard', [(0.62, 0.02), (0.66, -0.3), (0.2, -0.36), (0.14, -0.3), (0.56, -0.25), (0.54, 0.02)], 0.09, gun, m['polymer'], 0.015)
@@ -141,32 +123,7 @@ def pistol():
     prism('trigger', [(0.0, 0.0), (0.06, -0.01), (0.01, -0.14), (0.04, -0.22), (-0.01, -0.23), (-0.05, -0.12)], 0.07, trigger, m['steel'], 0.01)
     mag = empty('mag', gun)
     prism('mag', [(0.17, -0.02), (-0.18, 0.0), (-0.48, -0.9), (-0.13, -0.92)], 0.19, mag, m['steel'], 0.02)
-    prism('floorplate', [(-0.08, -0.9), (-0.55, -0.9), (-0.58, -1.0), (-0.09, -1.02)], 0.29, mag, m['dark'], 0.025)
-
-    right = empty('right', root)
-    # palm behind and to the right of the grip, three fingers round the front strap
-    capsules('palm', [
-        [((0.17, -0.3, -0.02), 0.17), ((0.19, -0.47, -0.5), 0.23)],
-        [((0.0, -0.4, 0.02), 0.13), ((0.16, -0.42, -0.35), 0.2)],
-        [((0.17, -0.3, -0.05), 0.15), ((0.2, -0.1, -0.3), 0.13)],
-    ], right, m['glove'])
-    fingers = [[((0.21, -0.28 - i * 0.07, -0.22 - i * 0.21), 0.125), ((0.19, 0.08 - i * 0.09, -0.3 - i * 0.21), 0.112),
-                ((-0.03, 0.17 - i * 0.1, -0.33 - i * 0.21), 0.103), ((-0.2, 0.03 - i * 0.1, -0.35 - i * 0.21), 0.092)]
-               for i in range(3)]
-    for i, f in enumerate(fingers):
-        capsules(f'finger{i}', [f], right, m['glove'], 0.022)
-    capsules('thumb', [[((0.05, -0.38, -0.08), 0.15), ((-0.2, -0.18, 0.01), 0.115), ((-0.22, 0.18, 0.08), 0.092)]], right, m['glove'])
-    index = empty('index', right, (0.2, -0.16, -0.02))
-    capsules('index', [[((0, 0, 0), 0.115), ((0.0, 0.38, -0.08), 0.095), ((-0.14, 0.5, -0.13), 0.085), ((-0.2, 0.45, -0.14), 0.078)]], index, m['glove'], 0.022)
-    capsules('knuckles', [[((0.29, -0.24, -0.06), 0.1), ((0.29, -0.38, -0.6), 0.11)]], right, m['pad'])
-    forearm(right, m, (0.22, -0.55, -0.55), (1.9, -2.4, -3.6))
-
-    left = empty('left', root)  # support hand: only seen bringing the fresh magazine
-    capsules('lpalm', [[((-0.2, 0.0, -0.25), 0.2), ((-0.3, -0.2, -0.55), 0.22)]], left, m['glove'])
-    for i in range(3):
-        capsules(f'lfinger{i}', [[((-0.2 + i * 0.02, 0.05 - i * 0.15, -0.14 - i * 0.04), 0.1), ((0.05, 0.1 - i * 0.16, -0.08 - i * 0.04), 0.085), ((0.16, 0.0 - i * 0.16, -0.02), 0.075)]], left, m['glove'], 0.022)
-    capsules('lthumb', [[((-0.3, -0.2, -0.35), 0.13), ((-0.14, -0.3, -0.02), 0.085)]], left, m['glove'])
-    forearm(left, m, (-0.34, -0.28, -0.66), (-1.5, -1.2, -2.3))
+    prism('floorplate', [(-0.08, -0.9), (-0.55, -0.9), (-0.58, -1.0), (-0.09, -1.02)], 0.29, mag, m['accent'], 0.035)
 
     muzzle = empty('muzzle', slide, (0, 1.46, 0.34))
     home = Vector((1.75, 4.5, -1.1)) * 0.9  # along the view ray: bigger, same spot
@@ -174,31 +131,28 @@ def pistol():
 
     def pose(clip, t):
         at, rot = Vector((0, 0, 0)), Vector((0, 0, 0))
-        back = squeeze = 0.0
-        drop, hand = 0.0, (-2.2, -0.6, -2.0)
+        back = 0.0
+        drop = 0.0
         if clip == 'idle':
             at.z = math.sin(t * 2 * PI) * 0.018
-            rot.x = math.sin(t * 2 * PI) * 0.008
+            rot.x = ease([(0, 0), (0.55, 0), (0.64, -0.055), (0.72, 0), (0.81, -0.035), (0.9, 0), (1, 0)], t)
         elif clip == 'equip':
-            at += Vector(ease([(0, (0.5, -0.3, -1.6)), (0.75, (0, 0, 0.04)), (1, (0, 0, 0))], t))
+            at += Vector(ease([(0, (0.5, -0.3, -1.6)), (0.66, (0, 0, 0.22)), (0.84, (0, 0, -0.07)), (1, (0, 0, 0))], t))
             rot += Vector(ease([(0, (-0.8, 0.5, 0.2)), (0.75, (0.05, 0, 0)), (1, (0, 0, 0))], t))
             back = ease([(0, 0), (0.55, 0), (0.75, 0.42), (1, 0)], t)
         elif clip == 'attack':
             kick = ease([(0, 0), (0.18, 1), (1, 0)], t)
-            at.y -= 0.22 * kick
+            at.y -= 0.36 * kick
             at.z += 0.06 * kick
-            rot.x += 0.28 * kick
+            rot.x += 0.41 * kick
             back = ease([(0, 0), (0.15, 0.44), (0.3, 0.44), (0.7, 0)], t)
-            squeeze = ease([(0, 1), (0.35, 1), (1, 0)], t)
         elif clip == 'reload':
             tilt = ease([(0, 0), (0.18, 1), (0.8, 1), (1, 0)], t)
             at += Vector((-0.3, 0, 0.36)) * tilt
             rot += Vector((0.28, -0.4, 0.12)) * tilt
             drop = ease([(0, 0), (0.18, 0), (0.34, 3.6), (0.42, 3.6), (0.56, 0.55), (0.66, 0)], t)
-            hand = ease([(0, (-2.2, -0.6, -2.0)), (0.34, (-2.0, -0.4, -1.8)), (0.56, (-0.18, -0.2, -1.15)),
-                         (0.66, (0.0, -0.05, -0.62)), (0.72, (-0.05, -0.1, -0.8)), (1, (-2.2, -0.6, -2.0))], t)
             if 0.34 < t < 0.45:
-                drop = 3.6  # the empty one has left the screen; the fresh one comes up in the hand
+                drop = 3.6  # the empty one has left the screen; the fresh one springs back up
             back = ease([(0, 0), (0.78, 0), (0.83, 0.42), (0.86, 0.42), (0.92, 0)], t)
         elif clip == 'inspect':
             look = ease([(0, 0), (0.16, 1), (0.82, 1), (1, 0)], t)
@@ -209,14 +163,7 @@ def pistol():
         root.location = home + at
         root.rotation_euler = Euler((aim[0] + rot.x, aim[1] + rot.y, aim[2] + rot.z))
         slide.location.y = -back
-        trigger.rotation_euler.x = -0.35 * squeeze
-        index.rotation_euler.z = 0.1 * squeeze
         mag.location = (0, -0.34 * drop, -0.94 * drop)
-        left.location = hand
-        # the support arm is hidden outside the reload so it never pokes into other clips
-        for o in left.children_recursive:
-            o.hide_render = clip != 'reload'
-
     return pose, muzzle
 
 
@@ -254,33 +201,19 @@ def butterfly():
     plate('edge', [(0.035, 0.25), (0.09, 0.62), (0.075, 1.02), (0.015, 1.34), (0.04, 1.34), (0.13, 1.0), (0.155, 0.6), (0.11, 0.25)], 0.056, blade, m['bright'], 0.004)
     plate('fuller', [(-0.07, 0.15), (-0.07, 0.8), (-0.04, 0.8), (-0.04, 0.15)], 0.056, blade, m['dark'], 0.01)
 
-    # Right fist, palm toward the camera's left, wrapped round the safe handle below the pivot.
-    hold = empty('fist', right, (0, 0, -0.78))
-    capsules('palm', [[((0.27, 0.05, -0.05), 0.24), ((0.34, -0.05, -0.5), 0.27)], [((0.16, 0.2, 0.05), 0.15), ((0.2, 0.15, -0.55), 0.18)]], hold, m['glove'])
-    for i in range(4):
-        z = 0.12 - i * 0.21
-        r = 0.118 - i * 0.006
-        capsules(f'finger{i}', [[((0.25, 0.14, z - 0.06), r + 0.012), ((-0.02, 0.19, z), r), ((-0.24, 0.04, z), r - 0.008), ((-0.17, -0.13, z - 0.02), r - 0.02)]], hold, m['glove'], 0.022)
-    thumb = empty('thumb', hold, (0.3, -0.08, -0.08))
-    capsules('thumb', [[((0, 0, 0), 0.165), ((-0.1, -0.09, 0.2), 0.125), ((-0.33, -0.1, 0.27), 0.095)]], thumb, m['glove'], 0.022)
-    capsules('knuckles', [[((0.37, -0.1, 0.0), 0.11), ((0.43, -0.16, -0.48), 0.12)]], hold, m['pad'])
-    forearm(hold, m, (0.4, -0.08, -0.55), (1.5, -1.0, -2.5))
-
     tip = empty('tip', blade, (0, 0, 1.4))
     home = Vector((1.72, 4.6, -0.66))
 
     def pose(clip, t):
         at, tilt = Vector((0, 0, 0)), Vector((0, 0.38, 0))  # y is the roll in the screen plane
         swing = flip = 0.0  # swing: bite handle about the pivot; flip: blade about the pivot
-        lift = 0.0  # thumb out of the way while things spin
         if clip == 'idle':
             at.z = math.sin(t * 2 * PI) * 0.02
         elif clip == 'equip':
-            at += Vector(ease([(0, (0.6, 0, -1.7)), (0.4, (0, 0, 0.08)), (0.85, (0, 0, -0.03)), (1, (0, 0, 0))], t))
+            at += Vector(ease([(0, (0.6, 0, -1.7)), (0.4, (0, 0, 0.26)), (0.85, (0, 0, -0.03)), (1, (0, 0, 0))], t))
             flip = ease([(0, PI), (0.28, PI), (0.62, 0.0), (1, 0.0)], t)
             swing = ease([(0, 0.0), (0.2, 0.0), (0.55, 2 * PI + 0.25), (0.75, 2 * PI - 0.08), (1, 2 * PI)], t)
             tilt.y += ease([(0, -0.6), (0.6, 0.2), (1, 0)], t)
-            lift = ease([(0, 0), (0.25, 1), (0.65, 1), (0.9, 0)], t)
         elif clip in ('attack', 'attack2'):
             s = 1 if clip == 'attack' else -1
             at += Vector(ease([(0, (0, 0, 0)), (0.18, (0.35 * s, -0.1, 0.45)), (0.45, (-1.15 - 0.15 * s, 0.5, 0.15 - 0.25 * s)),
@@ -293,13 +226,11 @@ def butterfly():
             flip = ease([(0, 0), (0.12, 0), (0.24, PI), (0.46, PI), (0.6, 2 * PI), (0.74, 2 * PI), (0.86, 2 * PI), (1, 2 * PI)], t)
             swing = ease([(0, 0), (0.22, 0), (0.36, -2 * PI), (0.46, -2 * PI), (0.6, -2 * PI), (0.66, -2 * PI), (0.86, 2 * PI), (1, 2 * PI)], t)
             tilt.y += ease([(0, 0), (0.2, -0.45), (0.36, 0.5), (0.55, -0.3), (0.75, 0.4), (1, 0)], t)
-            tilt.z += ease([(0, 0), (0.6, 0), (0.72, PI * 0.5), (0.84, 0), (1, 0)], t)
-            lift = ease([(0, 0), (0.1, 1), (0.88, 1), (1, 0)], t)
+            tilt.z += ease([(0, 0), (0.6, 0), (0.72, PI * 0.65), (0.83, -PI * 0.30), (0.93, PI * 0.12), (1, 0)], t)
         root.location = home + at
         right.rotation_euler = Euler((tilt.x, tilt.y, tilt.z))
         bite.rotation_euler.y = swing
         blade.rotation_euler.y = flip
-        thumb.rotation_euler = Euler((0, 0.5 * lift, -0.35 * lift))
 
     return pose, tip
 

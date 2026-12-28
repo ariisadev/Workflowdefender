@@ -1,6 +1,5 @@
 // Procedural knives in 64-unit coordinates, rendered at 4x. Drop-in art replaces them, see sprites/README.md.
 import type { KnifeModel, KnifeSkin, Loadout, Pose } from './knives.ts';
-import { capsule, sleeve } from './mesh.ts';
 import { isCustom, sprite } from './sprites.ts';
 import { hsl, makeCanvas } from './text.ts';
 
@@ -302,10 +301,10 @@ export function drawKnife(g: Ctx, knife: Loadout, x: number, y: number, size: nu
   }
 }
 
-// ---------- in the hand ----------
+// ---------- viewmodel ----------
 
 interface Grip {
-  /** Centre of the fist, in the art's 64-unit space. */
+  /** Grip point, in the art's 64-unit space. */
   at: [number, number];
   /** What the knife turns about: the ring, or the middle of the grip. */
   pivot: [number, number];
@@ -328,32 +327,13 @@ export const GRIPS: Record<KnifeModel, Grip> = {
   talon: { at: [47, 29], pivot: [56, 27], tilt: -0.35, flip: -1 },
 };
 
-const SKIN_TONE = '#d99a78', GLOVE = '#342a52', SLEEVE = '#4a2f7a';
-
-/**
- * A fist holding a knife, the grip at (x, y). `scale` is pixels per art unit. `left` mirrors the whole
- * hand for the second dagger.
- */
-function fist(g: Ctx, knife: Loadout, pose: Pose, x: number, y: number, scale: number, time: number, left: boolean): void {
+function drawKnifePose(g: Ctx, knife: Loadout, pose: Pose, x: number, y: number, scale: number, time: number, left: boolean): void {
   const grip = GRIPS[knife.model], shape = SHAPES[knife.model], own = customArt(knife);
   g.save();
   g.translate(x, y);
   g.scale(left ? -scale : scale, scale);
   g.rotate(pose.rot);
 
-  // Arm and palm sit behind the knife. The arm follows the wrist only part of the way.
-  g.save();
-  g.rotate(-pose.rot * 0.65);
-  sleeve(g, 3, 9, 16, 30, 6.2, 8, SKIN_TONE);
-  sleeve(g, 13, 25, 90, 160, 9.5, 25, SLEEVE);
-  capsule(g, 8, 28, 19, 21.5, 3.4, GLOVE); // cuff
-  g.restore();
-  g.save();
-  g.rotate(grip.tilt);
-  capsule(g, -5, 4, 7, 4.5, 6.2, GLOVE);
-  g.restore();
-
-  g.save();
   g.rotate(grip.tilt);
   const [px, py] = grip.pivot, [ax, ay] = grip.at;
   g.translate(px - ax, (py - ay) * grip.flip);
@@ -381,21 +361,6 @@ function fist(g: Ctx, knife: Loadout, pose: Pose, x: number, y: number, scale: n
     piece('grip');
   } else piece('all');
   g.restore();
-
-  // Fingers wrap over the handle.
-  g.rotate(grip.tilt);
-  for (let i = 0; i < 4; i++) {
-    const fx = -7 + i * 4.6;
-    capsule(g, fx + 0.6, 6.5, fx - 0.4, 1.5, 2.5, GLOVE);
-    capsule(g, fx - 0.4, 1.5, fx - 1.2, -3.6, 2.2, SKIN_TONE);
-  }
-  if (knife.model === 'karambit' || knife.model === 'talon') { // index finger through the ring
-    const rx = px - ax, ry = (py - ay) * grip.flip;
-    capsule(g, rx - 3, ry + 5, rx, ry, 2.4, SKIN_TONE);
-  }
-  capsule(g, 8, 4, 1, -2, 2.9, GLOVE); // thumb
-  capsule(g, 1, -2, -6, -4.6, 2.4, SKIN_TONE);
-  g.restore();
 }
 
 /**
@@ -407,6 +372,6 @@ export function drawHeldKnife(g: Ctx, knife: Loadout, poses: Pose[], cx: number,
   poses.forEach((p, side) => {
     const pair = poses.length > 1;
     const reach = h * (pair ? 0.44 : 0.31), mirror = side ? -1 : 1;
-    fist(g, knife, p, cx + mirror * (reach + p.x * length), bottom - h * 0.25 + p.y * length, unit, time, side === 1);
+    drawKnifePose(g, knife, p, cx + mirror * (reach + p.x * length), bottom - h * 0.25 + p.y * length, unit, time, side === 1);
   });
 }

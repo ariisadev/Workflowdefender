@@ -237,7 +237,12 @@ function spawn(s: GameState, h: Hidden, kind?: EnemyKind): Enemy | undefined {
     const roll = rand();
     const opus = Math.min(0.2, 0.05 * (s.level - 1));
     const sonnet = Math.min(0.4, 0.22 + 0.04 * (s.level - 1));
-    return addEnemy(s, h, kind ?? (roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku'), x, y);
+    const enemy = addEnemy(s, h, kind ?? (roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku'), x, y);
+    if (enemy && !kind && rand() < RAGE.spawnChance) {
+      enemy.enraged = true;
+      enemy.hp *= 1 + (RAGE.hp - 1) * MODES[s.mode].ragePenalty;
+    }
+    return enemy;
   }
 }
 
@@ -598,8 +603,13 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
   }
 
   s.inspect = Math.max(0, s.inspect - dt / INSPECT_TIME);
-  if (input.inspect && !s.reload && s.raising <= 0) s.inspect = 1;
-  if (input.fire) s.inspect = 0;
+  if (input.inspect) {
+    h.press = 0;
+    if (!s.reload && s.raising <= 0) {
+      s.inspect = 1;
+      s.attack = null;
+    }
+  } else if (pressed) s.inspect = 0;
   if (input.reload) startReload(s);
   if (s.reload) s.inspect = 0;
   tickReload(s, dt);
@@ -608,6 +618,8 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
   const speed = Math.hypot(p.vx, p.vy) / MOVE.runSpeed;
   s.cone = held === 'knife' ? 0 : WEAPONS[held].spread + h.bloom + (!p.grounded ? ACCURACY.air
     : p.sliding ? ACCURACY.slide : ACCURACY.run * clamp((speed - 0.3) / 0.7, 0, 1));
+
+  if (input.inspect || s.inspect > 0) return;
 
   if (held === 'knife') {
     h.press = 0;

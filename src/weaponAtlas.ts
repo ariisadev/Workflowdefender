@@ -45,13 +45,14 @@ export function parseAtlas(raw: unknown): Atlas | null {
 
 /** Which clip and frame show `anim` at progress t. A clip the atlas lacks falls back to idle. */
 export function frameAt(atlas: Atlas, anim: string, t: number, n: number, time: number): [name: string, index: number] {
+  if (anim === 'idle' && atlas.clips.idle.frames > 1 && time % 7 >= IDLE_TIME) return ['idle', 0];
   let name = anim === 'attack' && n % 2 && atlas.clips.attack2 ? 'attack2' : anim;
   if (name !== 'idle' && atlas.clips[name]) {
     const last = atlas.clips[name].frames - 1;
     return [name, Math.round(Math.max(0, Math.min(1, t)) * last)];
   }
   name = 'idle';
-  return [name, Math.floor((time / IDLE_TIME % 1) * atlas.clips.idle.frames)];
+  return [name, Math.floor((time % 7 / IDLE_TIME % 1) * atlas.clips.idle.frames)];
 }
 
 interface Loaded { atlas: Atlas; images: Map<string, HTMLImageElement> }

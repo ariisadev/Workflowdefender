@@ -136,7 +136,8 @@ test('frames shorter than a step lose no look or key presses', () => {
   advance(s, clock, { ...still, turn: 0.2 }, STEP);
   assert.equal(s.challenge!.ticks, 1);
   assert.ok(Math.abs(s.player.angle - angle - 0.3) < 1e-9);
-  assert.equal(s.arsenal.pistol!.mag, WEAPONS.pistol.mag - 1);
+  assert.equal(s.inspect, 1);
+  assert.equal(s.arsenal.pistol!.mag, WEAPONS.pistol.mag);
 });
 
 test('the clock waits for the first move but not for looking, and counts simulation time', () => {

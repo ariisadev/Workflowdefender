@@ -538,7 +538,7 @@ function flash(g: Ctx, s: GameState, kind: WeaponKind, x: number, y: number, sca
   const look = WEAPON_LOOK[kind];
   g.save();
   g.globalAlpha = s.reduced ? 0.45 : 0.95;
-  for (const [size, color] of [[1, hsl(look.hue ?? 40, 62)], [0.55, '#fff6c8']] as const) {
+  for (const [size, color] of [[1, hsl(kind === 'pistol' && !s.reduced ? s.time * 960 : look.hue ?? 40, 62)], [0.55, '#fff6c8']] as const) {
     g.fillStyle = color;
     g.beginPath();
     for (let i = 0; i < look.blocks * 2; i++) {

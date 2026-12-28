@@ -34,7 +34,7 @@ test('clips run start to end on the game clock and missing ones idle', () => {
   assert.deepEqual(frameAt(a, 'attack', 1, 2, 0), ['attack', a.clips.attack.frames - 1]);
   assert.equal(frameAt(a, 'attack', 0.5, 1, 0)[0], 'attack2', 'swings alternate');
   assert.equal(frameAt(a, 'reload', 0.5, 0, 0)[0], 'idle', 'a knife has no reload');
-  assert.deepEqual(frameAt(a, 'idle', 1, 0, 3.5), ['idle', Math.floor(0.5 * a.clips.idle.frames)]);
+  assert.deepEqual(frameAt(a, 'idle', 1, 0, 7.5), ['idle', Math.floor(0.5 * a.clips.idle.frames)]);
 });
 
 test('a broken or hostile local manifest is refused', () => {

@@ -1,3 +1,4 @@
+import { newPrompts, updateApprovals } from './approvals.ts';
 import { newHazards } from './hazards.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -387,4 +388,40 @@ test('one blast through two subagents pays a multi-kill bonus, and the corpses f
   run(two, 1);
   assert.equal(two.corpses.length, 0);
   assert.equal(two.blast, null);
+});
+
+test('inspect clears a buffered shot, suppresses a held attack, and yields to a fresh press', () => {
+  const s = room();
+  const mag = s.arsenal.pistol!.mag;
+  s.shotCooldown = DT * 2;
+  update(s, fire, DT);
+  update(s, { ...fire, inspect: true }, DT);
+  update(s, fire, DT);
+  assert.equal(s.arsenal.pistol!.mag, mag);
+  assert.ok(s.inspect > 0);
+  update(s, still, DT);
+  update(s, fire, DT);
+  assert.equal(s.inspect, 0);
+  assert.equal(s.arsenal.pistol!.mag, mag - 1);
+});
+
+test('approval pop-ups expire two seconds after opening', () => {
+  const s = room(), p = newPrompts(s);
+  s.enemies.push({ ...dummy('haiku', 4, 4), stunned: 0 });
+  p.nextIn = 0;
+  updateApprovals(s, p, 0, DT, false);
+  assert.equal(s.approval?.left, 2);
+  updateApprovals(s, p, 0, 1.99, false);
+  assert.ok(s.approval);
+  updateApprovals(s, p, 0, 0.02, false);
+  assert.equal(s.approval, null);
+  assert.equal(s.enemies[0].enraged, true);
+});
+
+test('ordinary survival waves can spawn red enemies without a missed prompt', () => {
+  const s = game('bypass');
+  s.rng.encounters = () => 0;
+  run(s, 1);
+  assert.ok(s.enemies.some((enemy) => enemy.enraged));
+  assert.equal(s.ignored, 0);
 });

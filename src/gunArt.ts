@@ -1,13 +1,11 @@
-// Original firearm viewmodels with hands, built from silhouettes in cm. Origin: the trigger hand's grip.
+// Original firearm viewmodels built from silhouettes in cm. Origin: the grip.
 import type { WeaponKind } from './types.ts';
-import { drawParts, project, rod, slab, type Camera, type Face, type Limb, type Part, type V } from './mesh.ts';
+import { drawParts, project, rod, slab, type Camera, type Face, type Part, type V } from './mesh.ts';
 import type { GunPose } from './gunAnim.ts';
 
 type Ctx = CanvasRenderingContext2D;
 
 const STEEL = '#6c7080', DARK = '#3a3c48', BLACK = '#1d1d26', EDGE = '#a9aec0', WOOD = '#8a5836', BRASS = '#d0a040';
-const SKIN = '#d99a78', GLOVE = '#342a52', SLEEVE = '#4a2f7a';
-
 type P = [number, number][];
 const box = (z0: number, z1: number, y0: number, y1: number): P => [[z0, y0], [z1, y0], [z1, y1], [z0, y1]];
 const sym = (p: P, half: number, color: string): Face[] => slab(p, -half, half, color);
@@ -17,34 +15,6 @@ const flank = (p: P, half: number, color: string): Face[] => [-half - 0.03, half
   return [faces[faces.length - (x < 0 ? 2 : 1)]];
 });
 
-/** The trigger hand round a grip that leans back from the origin, index finger on the trigger. */
-function gripHand(half: number): Part[] {
-  const limbs = (a: [V, V, number, string][]): Limb[] => a.map(([a, b, r, color]) => ({ a, b, r, color }));
-  const fingers = [0, 1, 2].map((i): [V, V, number, string] => [[-half - 0.5, -2.2 - i * 1.8, 1.6 - i * 0.55], [half + 0.2, -2.4 - i * 1.8, 2.6 - i * 0.55], 0.95, SKIN]);
-  return [
-    { bias: -0.5, faces: [], limbs: limbs([
-      [[half + 3.5, -8, -5], [half + 14, -17, -22], 3.6, SLEEVE],
-      [[half + 1.2, -4.5, -2], [half + 4, -8.5, -6], 2.7, SKIN],
-      [[half + 0.7, -1.5, -1], [half + 1, -5.5, -1.5], 2.1, GLOVE],
-    ]) },
-    { bias: -1.5, faces: [], limbs: limbs([
-      ...fingers,
-      [[half + 0.4, 0.2, -1], [-half - 0.4, 1.1, -0.2], 1.05, GLOVE], // thumb over the back
-      [[half + 0.6, -0.4, 0.5], [half + 0.4, 0, 3.8], 0.85, SKIN], // trigger finger
-    ]) },
-  ];
-}
-
-/** The support hand, cupping from below and the left at `at`. */
-function holdHand(at: V): Part[] {
-  const [x, y, z] = at;
-  const l = (a: V, b: V, r: number, color: string): Limb => ({ a: [x + a[0], y + a[1], z + a[2]], b: [x + b[0], y + b[1], z + b[2]], r, color });
-  return [
-    { bias: 2, faces: [], limbs: [l([-3, -4, -3], [-13, -16, -18], 3.4, SLEEVE), l([-1, -2, -0.5], [-4, -5, -4], 2.6, SKIN), l([-1.2, -1.2, 0], [1.2, -1.4, 0.3], 2, GLOVE)] },
-    { bias: -2, faces: [], limbs: [0, 1, 2, 3].map((i) => l([-2.1, -1.5, -2 + i * 1.45], [-1.3, 1.1, -1.7 + i * 1.45], 0.8, i === 3 ? GLOVE : SKIN)) },
-  ];
-}
-
 const slid = (faces: Face[], dx: number, dy: number, dz: number): Face[] =>
   faces.map((f) => ({ ...f, points: f.points.map(([x, y, z]): V => [x + dx, y + dy, z + dz]) }));
 
@@ -53,7 +23,7 @@ interface Model {
   muzzle: V;
   /** Idle hold: camera position of the grip, then pitch, yaw, roll. */
   hold: [number, number, number, number, number, number];
-  /** Where the support hand rests. */
+  /** Origin for a loose reload round. */
   off: V;
   parts(p: GunPose): Part[];
 }
@@ -142,7 +112,7 @@ const MODELS: Record<WeaponKind, Model> = {
 
 export interface GunDraw { muzzle: [number, number]; scale: number }
 
-/** Draw a firearm and both hands. Returns where the muzzle ended up on screen, for the flash. */
+/** Draw a firearm. Returns where the muzzle ended up on screen, for the flash. */
 export function drawGun(g: Ctx, cam: Camera, kind: WeaponKind, p: GunPose): GunDraw {
   const m = MODELS[kind];
   const [x, y, z, pitch, yaw, roll] = m.hold;
@@ -159,7 +129,7 @@ export function drawGun(g: Ctx, cam: Camera, kind: WeaponKind, p: GunPose): GunD
   };
   const [ox, oy, oz] = m.off;
   const off: V = [ox + p.lx, oy + p.ly, oz + p.lz + (kind === 'shotgun' ? -7 * p.pump : 0)];
-  const parts = [...m.parts(p), ...gripHand(kind === 'machinegun' ? 1.6 : 1.45), ...holdHand(off)];
+  const parts = [...m.parts(p)];
   if (p.shell > 0.5) {
     const red = kind === 'shotgun';
     parts.push({ bias: -4, faces: [...rod(off[0] + 1.2, off[1] + 1.6, off[2] - 1.5, off[2] + 2.5, 0.75, red ? '#c8283c' : BRASS), ...rod(off[0] + 1.2, off[1] + 1.6, off[2] - 2.3, off[2] - 1.5, 0.85, BRASS)] });

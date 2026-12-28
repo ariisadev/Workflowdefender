@@ -55,9 +55,9 @@ def studio():
     obj.rotation_euler = (math.pi / 2, 0, 0)
     scene.collection.objects.link(obj)
     scene.camera = obj
-    for name, at, color, power in (('key', (-2.5, 0.5, 2.5), (1.0, 0.93, 0.86), 260),
-                                   ('rim', (4.5, 6.5, 1.0), (0.45, 0.25, 1.0), 420),
-                                   ('fill', (3.5, 0.0, -1.0), (0.2, 0.8, 1.0), 90),
+    for name, at, color, power in (('key', (-2.5, 0.5, 2.5), (1.0, 1.0, 1.0), 260),
+                                   ('rim', (4.5, 6.5, 1.0), (1.0, 1.0, 1.0), 420),
+                                   ('fill', (3.5, 0.0, -1.0), (1.0, 1.0, 1.0), 90),
                                    ('top', (0.5, 4.0, 3.5), (1.0, 1.0, 1.0), 160)):
         light = bpy.data.lights.new(name, 'AREA')
         light.color, light.energy, light.size = color, power, 2.0
@@ -100,7 +100,10 @@ def recolor(path):
         if not mat:
             sys.exit(f'no material named {name!r}')
         rgb = [linear(int(hexa[i:i + 2], 16) / 255) for i in (1, 3, 5)]
-        mat.node_tree.nodes['Principled BSDF'].inputs['Base Color'].default_value = (*rgb, 1)
+        nodes = mat.node_tree.nodes
+        paint = nodes.get('Cartoon Color')
+        socket = paint.inputs[1] if paint else nodes['Principled BSDF'].inputs['Base Color']
+        socket.default_value = (*rgb, 1)
 
 
 def render_pixels(path):
