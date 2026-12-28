@@ -18,7 +18,7 @@ export type ModeKind = 'bypass' | 'acceptEdits' | 'default' | 'plan' | 'dontAsk'
 export type Sfx = HazardSound | 'pirate'
   | `fire-${WeaponKind}` | 'empty' | 'reload' | 'reloaded' | 'switch'
   | 'jump' | 'land' | 'slide' | 'swing' | 'stab' | 'drop'
-  | 'hit' | 'crit' | 'purge' | 'hurt' | 'pickup' | 'ammo' | 'weapon' | 'dangerous'
+  | 'shell' | 'multikill' | 'hit' | 'crit' | 'purge' | 'hurt' | 'pickup' | 'ammo' | 'weapon' | 'dangerous'
   | 'enemyshot' | 'enrage' | 'ask' | 'askwarn' | 'answer'
   | 'jonkler-spawn' | 'event' | 'levelup' | 'death' | 'chatter';
 
@@ -113,6 +113,19 @@ export interface Particle {
   hue: number;
 }
 
+/** A shotgunned subagent's cartoon exit. Cosmetic only: nothing can hit or be hit by it. */
+export interface Corpse {
+  kind: EnemyKind;
+  x: number; y: number; z: number;
+  vx: number; vy: number; vz: number;
+  /** 'spin' whirls in the air, 'flatten' squashes into the floor, 'fly' topples backwards. */
+  style: 'spin' | 'flatten' | 'fly';
+  /** Radians to rotate the sprite by, and how fast that changes. */
+  angle: number; spin: number;
+  hue: number; enraged: boolean;
+  age: number;
+}
+
 /** Expanding rainbow shockwave where a subagent was purged. Negative age = not yet visible. */
 export interface Ring { x: number; y: number; age: number; }
 /** Floating "+180" style world text. */
@@ -194,6 +207,9 @@ export interface GameState {
   enemies: Enemy[];
   shots: Shot[];
   particles: Particle[];
+  corpses: Corpse[];
+  /** The latest shotgun blast, for smoke and flash. `kills` counts what it purged. */
+  blast: { age: number; kills: number } | null;
   rings: Ring[];
   popups: Popup[];
   pickups: Pickup[];

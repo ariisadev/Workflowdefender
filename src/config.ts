@@ -3,7 +3,7 @@ import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 /** Raise this whenever a change to maps, balance or simulation makes old speedrun times unfair. */
-export const GAME_VERSION = '2';
+export const GAME_VERSION = '3';
 /** Seconds per simulation step. Same as the movement substep, so nothing depends on the frame rate. */
 export const STEP = 1 / 240;
 
@@ -68,8 +68,9 @@ export interface WeaponStats {
   crit: number;
   /** How many enemies one bullet passes through. */
   pierce: number;
-  /** Damage falls off to 25% between these distances. */
+  /** Damage falls off to `floor` (default 25%) between these distances. */
   falloff: [number, number];
+  floor?: number;
   /** Pushes enemies back, cells per second. */
   knockback: number;
   /** Visual kick 0..1 and upward view kick in radians. */
@@ -84,7 +85,7 @@ export const WEAPONS: Record<FirearmKind, WeaponStats> = {
   },
   shotgun: {
     name: 'SHOTGUN', mag: 6, reserve: 12, maxReserve: 36, damage: 15, pellets: 9, spread: 0.085, bloom: 0,
-    delay: 0.8, auto: false, reload: 0.42, perShell: true, crit: 1.25, pierce: 0, falloff: [3, 9], knockback: 6, kick: 1, climb: 0.045,
+    delay: 0.8, auto: false, reload: 0.42, perShell: true, crit: 1.25, pierce: 0, falloff: [2, 6], floor: 0.1, knockback: 6, kick: 1, climb: 0.065,
   },
   smg: {
     name: 'SMG', mag: 30, reserve: 60, maxReserve: 180, damage: 13, pellets: 1, spread: 0.018, bloom: 0.009,
@@ -99,6 +100,8 @@ export const WEAPONS: Record<FirearmKind, WeaponStats> = {
     delay: 0.05, auto: true, reload: 0, perShell: false, crit: 1.25, pierce: 1, falloff: [14, 30], knockback: 2, kick: 0.55, climb: 0.005,
   },
 };
+/** Score per extra subagent purged by the same shotgun blast, and seconds its smoke and recoil last. */
+export const BLAST = { multiBonus: 250, time: 0.8, recoilRecovery: 3, shake: 0.65, flash: 0.11, corpseTime: 0.9, maxCorpses: 20 };
 /** Firearms only; the knife is always carried and lives in KNIFE. */
 export const WEAPON_ORDER: FirearmKind[] = ['pistol', 'shotgun', 'smg', 'revolver', 'machinegun'];
 export const RAISE_TIME = 0.28;

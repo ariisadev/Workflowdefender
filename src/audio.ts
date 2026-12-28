@@ -87,7 +87,17 @@ const sounds: Record<Sfx, () => void> = {
   launch: () => tone('triangle', 120, 600, 0.22, 0.4),
   shred: () => hiss(0.24, 0.6, 2200),
   'fire-pistol': () => { tone('square', 900, 110, 0.12, 0.3); hiss(0.1, 0.5, 5000); },
-  'fire-shotgun': () => { hiss(0.38, 1, 3200); tone('sawtooth', 220, 32, 0.3, 0.7); tone('square', 700, 420, 0.05, 0.2, 0.32); tone('square', 420, 700, 0.05, 0.2, 0.44); },
+  // A sharp crack, a chest-thump that drops into sub bass, a long tail, then the pump.
+  'fire-shotgun': () => {
+    tone('square', 1800, 200, 0.04, 0.5);
+    hiss(0.55, 1, 2400);
+    tone('sine', 130, 28, 0.5, 1);
+    tone('sawtooth', 160, 30, 0.32, 0.8);
+    tone('triangle', 70, 30, 0.4, 0.7, 0.03);
+    tone('square', 620, 300, 0.05, 0.22, 0.4); tone('square', 320, 640, 0.05, 0.22, 0.55);
+  },
+  shell: () => { tone('square', 430, 210, 0.05, 0.22); },
+  multikill: () => arp([392, 587, 784, 1175, 1568], 0.05, 0.3),
   'fire-smg': () => { tone('square', 1300, 260, 0.05, 0.22); hiss(0.05, 0.45, 7000); },
   'fire-revolver': () => { tone('sawtooth', 1500, 45, 0.28, 0.55); hiss(0.3, 0.9, 6000); tone('triangle', 95, 38, 0.4, 0.8); },
   'fire-machinegun': () => { tone('sawtooth', 420, 70, 0.07, 0.4); hiss(0.07, 0.6, 4200); },

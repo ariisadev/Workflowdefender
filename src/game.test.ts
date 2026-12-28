@@ -331,3 +331,60 @@ test('Pirate Token pickup announces discovery and queues its sound', () => {
   assert.equal(s.banner?.text, 'ARRR, YOUR TOKENS BE MINE.');
   assert.ok(s.sfx.includes('pirate'));
 });
+
+/** One blast, stationary targets, standing still. */
+function blast(targets: Enemy[], mode: ModeKind = 'acceptEdits') {
+  const s = room();
+  s.mode = mode;
+  give(s, 'shotgun');
+  s.enemies.push(...targets);
+  update(s, fire, DT);
+  return s;
+}
+
+test('a point-blank blast purges a haiku or sonnet in every mode, even enraged, but not an opus', () => {
+  for (const mode of MODE_ORDER) {
+    for (let i = 0; i < 25; i++) {
+      for (const kind of ['haiku', 'sonnet'] as const) {
+        const s = blast([dummy(kind, 3.5, 4.5, ENEMIES[kind].hp * 1.25 * 1.6)], mode);
+        assert.equal(s.enemies.length, 0, `${kind} ${mode}`);
+        assert.equal(s.corpses.length, 1);
+      }
+      const opus = blast([dummy('opus', 3.5, 4.5)], mode).enemies[0];
+      assert.ok(opus && opus.hp < ENEMIES.opus.hp * 0.4, 'opus takes a heavy hit and survives');
+    }
+  }
+});
+
+test('shotgun damage falls off hard with distance', () => {
+  const dealt = (x: number) => {
+    const s = room(); // one seeded stream, twenty different patterns
+    s.enemies.push(dummy('opus', x, 4.5, 1e6));
+    for (let i = 0; i < 20; i++) {
+      give(s, 'shotgun');
+      click(s);
+      run(s, 0.5);
+      Object.assign(s.enemies[0], { x, y: 4.5 });
+      s.player.pitch = 0;
+    }
+    const total = 1e6 - s.enemies[0].hp;
+    return total / 20;
+  };
+  assert.ok(dealt(7.5) < dealt(5.5) && dealt(5.5) < dealt(3.5));
+  assert.ok(dealt(7.5) < dealt(3.5) * 0.5);
+});
+
+test('one blast through two subagents pays a multi-kill bonus, and the corpses fly and expire', () => {
+  const one = blast([dummy('haiku', 3.5, 4.5)]);
+  const two = blast([dummy('haiku', 3.5, 4.5), dummy('haiku', 4.2, 4.5)]);
+  assert.equal(two.enemies.length, 0);
+  assert.equal(two.blast?.kills, 2);
+  assert.ok(two.sfx.includes('multikill') && !one.sfx.includes('multikill'));
+  assert.ok(two.score > one.score * 3, 'combo and bonus');
+  const [c] = two.corpses, x = c.x;
+  run(two, 0.3);
+  assert.ok(c.x > x, 'thrown away from the player');
+  run(two, 1);
+  assert.equal(two.corpses.length, 0);
+  assert.equal(two.blast, null);
+});

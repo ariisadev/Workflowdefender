@@ -7,10 +7,10 @@ import { lowAt, newHazards, rayHazard, triggerCompactors, updateHazards, type Ha
 import { newArena, refill, updateSandbox, wander, type Sandbox } from './sandbox.ts';
 // Pure simulation: no DOM, audio or rendering. Sounds are queued as names in s.sfx.
 import type {
-  Ammo, ChallengeKind, Enemy, EnemyKind, EscalationKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
+  Ammo, ChallengeKind, Corpse, Enemy, EnemyKind, EscalationKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
 } from './types.ts';
 import {
-  ACCURACY, COMBAT, COURSE, ENEMIES, ESCALATE, INSPECT_TIME, JONKLER, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, SIDESTEP, SLAM,
+  ACCURACY, BLAST, COMBAT, COURSE, ENEMIES, ESCALATE, INSPECT_TIME, JONKLER, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, SIDESTEP, SLAM,
   STEP, USE_REACH, WALL_HEIGHT, WEAPONS, WEAPON_ORDER,
 } from './config.ts';
 import { ammoKind, hasAmmo, heldList, isFirearm, selectable, SLOT, SLOT_KEYS } from './inventory.ts';
@@ -137,7 +137,7 @@ export function newGame(opts: {
       grounded: true, sliding: false, eye: MOVE.eye, landing: 0, hp: COMBAT.playerHp, maxHp: COMBAT.playerHp,
       speedMul: 1, speed: 0, walked: 0,
     },
-    enemies: [], shots: [], particles: [], rings: [], popups: [], pickups: [], powers: [], boosts: [], feed: [],
+    enemies: [], shots: [], particles: [], corpses: [], blast: null, rings: [], popups: [], pickups: [], powers: [], boosts: [], feed: [],
     banner: null,
     arsenal: { pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } },
     weapon: 'pistol', previousWeapon: 'pistol', reload: null, raising: 0, inspect: 0, cone: 0,
@@ -404,15 +404,17 @@ function tickReload(s: GameState, dt: number): void {
   const n = Math.min(w.perShell ? 1 : w.mag - a.mag, a.reserve);
   a.mag += n;
   a.reserve -= n;
-  if (w.perShell && a.mag < w.mag && a.reserve) s.reload.left += w.reload;
-  else {
+  if (w.perShell && a.mag < w.mag && a.reserve) {
+    s.reload.left += w.reload;
+    s.sfx.push('shell');
+  } else {
     s.reload = null;
     s.sfx.push('reloaded');
   }
 }
 
 /** One bullet or pellet: a true 3D ray against enemy cylinders, walls, floor and ceiling. Returns true if it hit anyone. */
-function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch: number): boolean {
+function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch: number, struck: Set<Enemy>): boolean {
   const { map, player: p } = s;
   const w = WEAPONS[kind];
   const sudo = hasPower(s, 'sudo');
@@ -443,17 +445,44 @@ function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch:
     burst(s, p.x + dx * d, p.y + dy * d, clamp(eye + slope * d, 0, WALL_HEIGHT), count, 45, 15, 0.7);
     return false;
   }
-  for (const { e, t, head } of sudo ? hits : hits.slice(0, 1 + w.pierce)) {
+  const scatter = w.pellets > 1;
+  let left = sudo ? Infinity : 1 + w.pierce;
+  for (const { e, t, head } of hits) {
     const [near, far] = w.falloff;
-    const falloff = 1 - 0.75 * clamp((t - near) / (far - near), 0, 1);
+    const falloff = 1 - (1 - (w.floor ?? 0.25)) * clamp((t - near) / (far - near), 0, 1);
     const damage = sudo ? 9999 : w.damage * (hasPower(s, 'dangerous') ? 1.65 : 1) * falloff * (head ? w.crit : 1);
-    const dead = wound(s, h, e, damage, dx, dy, w.knockback / Math.sqrt(w.pellets), head ? 'crit' : 'hit');
+    // Every pellet shoves, so a fuller, closer hit throws further.
+    const dead = wound(s, h, e, damage, dx, dy, (w.knockback / Math.sqrt(w.pellets)) * (scatter ? falloff : 1), head ? 'crit' : 'hit');
+    struck.add(e);
     const sound = head ? 'crit' : 'hit';
     if (!s.sfx.includes(sound)) s.sfx.push(sound);
-    if (dead) purge(s, h, e);
-    else burst(s, e.x, e.y, clamp(eye + slope * t, e.z, e.z + ENEMIES[e.kind].height), s.reduced || w.pellets > 1 ? 3 : 9, e.hue, 20, 1);
+    if (!dead) burst(s, e.x, e.y, clamp(eye + slope * t, e.z, e.z + ENEMIES[e.kind].height), s.reduced ? 3 : scatter ? 4 : 9, e.hue, 20, scatter ? 1.6 : 1);
+    // A pellet that finds its target already finished carries on to whoever stands behind.
+    if (!(scatter && dead) && --left <= 0) break;
   }
   return true;
+}
+
+/** Launch the sprite with the force its pellets built up, plus confetti. */
+function knockOut(s: GameState, h: Hidden, e: Enemy): void {
+  const b = brain(h, e), style = pick(['spin', 'flatten', 'fly'] as const);
+  const calm = s.reduced;
+  s.corpses.push({
+    kind: e.kind, x: e.x, y: e.y, z: e.z, hue: e.hue, enraged: e.enraged, style, age: 0,
+    vx: b.kx * 0.6, vy: b.ky * 0.6, vz: style === 'flatten' || calm ? 0 : between(2, 3.2),
+    angle: 0, spin: calm || style === 'flatten' ? 0 : (Math.random() < 0.5 ? -1 : 1) * (style === 'spin' ? between(14, 20) : 5),
+  });
+  s.corpses.splice(0, Math.max(0, s.corpses.length - BLAST.maxCorpses));
+  burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height * 0.7, calm ? 6 : 35, e.hue, 180, 3);
+}
+
+function multiKill(s: GameState, dead: Enemy[]): void {
+  const bonus = Math.round(BLAST.multiBonus * (dead.length - 1) * MODES[s.mode].score * (hasPower(s, 'dangerous') ? DANGER_SCORE : 1));
+  s.score += bonus;
+  const e = dead[0];
+  s.popups.push({ x: e.x, y: e.y, z: ENEMIES[e.kind].height + 0.25, text: `MULTI +${bonus}`, age: 0 });
+  announce(s, `${dead.length} IN ONE BLAST! +${bonus}`);
+  s.sfx.push('multikill');
 }
 
 /** Lets the viewmodel follow the attack that just set s.shotCooldown. */
@@ -495,9 +524,22 @@ function shoot(s: GameState, h: Hidden, kind: FirearmKind): void {
   s.sfx.push(`fire-${kind}`);
   const cone = s.cone, rand = s.rng.spread;
   let hit = false;
+  const struck = new Set<Enemy>();
   for (let i = 0; i < w.pellets; i++) {
     const r = Math.sqrt(rand()) * cone, a = rand() * Math.PI * 2;
-    if (fireRay(s, h, kind, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a))) hit = true;
+    if (fireRay(s, h, kind, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a), struck)) hit = true;
+  }
+  // Purged only after the whole blast, so every pellet counts towards the force.
+  const dead = [...struck].filter((e) => e.hp <= 0);
+  for (const e of dead) {
+    if (kind === 'shotgun') knockOut(s, h, e);
+    purge(s, h, e);
+  }
+  if (kind === 'shotgun') {
+    s.blast = { age: 0, kills: dead.length };
+    s.flash = BLAST.flash;
+    s.shake = Math.max(s.shake, BLAST.shake);
+    if (dead.length > 1) multiKill(s, dead);
   }
   s.stats.shots++;
   if (hit) s.stats.hits++;
@@ -1005,6 +1047,22 @@ function ageEffects(s: GameState, dt: number): void {
     }
   }
   s.particles = s.particles.filter((q) => q.life > 0);
+  for (const c of s.corpses) {
+    c.age += dt;
+    moveCircle(s.map, c, c.vx * dt, c.vy * dt, ENEMIES[c.kind].radius);
+    c.angle += c.spin * dt;
+    c.vz -= MOVE.gravity * dt;
+    c.z = Math.max(0, c.z + c.vz * dt);
+    if (c.z === 0) { // landed: skid to a stop
+      c.vz = 0;
+      const drag = Math.exp(-8 * dt);
+      c.vx *= drag;
+      c.vy *= drag;
+      c.spin *= drag;
+    }
+  }
+  s.corpses = s.corpses.filter((c: Corpse) => c.age < BLAST.corpseTime);
+  if (s.blast && (s.blast.age += dt) > BLAST.time) s.blast = null;
   for (const r of s.rings) r.age += dt;
   s.rings = s.rings.filter((r) => r.age < 0.8);
   for (const t of s.popups) { t.age += dt; t.z += 0.25 * dt; }
@@ -1013,7 +1071,7 @@ function ageEffects(s: GameState, dt: number): void {
   if (s.banner && (s.banner.age += dt) > 2.5) s.banner = null;
   if (s.attack) s.attack.age += dt;
   if (s.hitMarker && (s.hitMarker.age += dt) > 0.25) s.hitMarker = null;
-  s.recoil = Math.max(0, s.recoil - 6 * dt);
+  s.recoil = Math.max(0, s.recoil - (s.weapon === 'shotgun' ? BLAST.recoilRecovery : 6) * dt);
   s.flash = Math.max(0, s.flash - dt);
   s.shake = Math.max(0, s.shake - 3 * dt);
   s.pain = Math.max(0, s.pain - 1.5 * dt);
