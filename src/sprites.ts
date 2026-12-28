@@ -96,11 +96,11 @@ function question() {
 }
 
 /** Red-tinted copy, for custom art without its own -enraged file. */
-function enrage(img: HTMLImageElement): HTMLCanvasElement {
+function tint(img: HTMLImageElement, color = '#ff4030'): HTMLCanvasElement {
   const [c, g] = makeCanvas(img.width, img.height);
   g.drawImage(img, 0, 0);
   g.globalCompositeOperation = 'multiply';
-  g.fillStyle = '#ff4030';
+  g.fillStyle = color;
   g.fillRect(0, 0, c.width, c.height);
   g.globalCompositeOperation = 'destination-in';
   g.drawImage(img, 0, 0);
@@ -217,16 +217,16 @@ export function loadSprites(): void {
         if (sprites.has(v) && !custom.has(v)) sprites.set(v, make());
       };
       if (name.startsWith('subagent-') && name !== 'subagent-portrait') {
-        for (const [kind] of looks) {
-          if (name === 'subagent-normal') derive(kind, () => img);
+        for (const [kind, shell] of looks) {
+          if (name === 'subagent-normal') derive(kind, () => tint(img, shell));
           if (name === 'subagent-panic') {
-            derive(`${kind}-close`, () => img);
-            derive(`${kind}-enraged`, () => enrage(img));
+            derive(`${kind}-close`, () => tint(img, shell));
+            derive(`${kind}-enraged`, () => tint(img));
           }
         }
       }
       derive(`${name}-close`, () => img);
-      derive(`${name}-enraged`, () => enrage(img));
+      derive(`${name}-enraged`, () => tint(img));
       if (name.startsWith('weapon-')) derive(name.replace('weapon-', 'pickup-'), () => img);
     };
     img.onerror = () => console.warn(`Could not load sprite ${path}, keeping placeholder.`);
