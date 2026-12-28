@@ -3,6 +3,7 @@ dist
 # Locally supplied, copyrighted: never commit or ship
 music/*
 !music/README.md
+!music/RECOMMENDATIONS.md
 
 # Local visual references
 /references/
