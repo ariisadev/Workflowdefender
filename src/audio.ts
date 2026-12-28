@@ -160,7 +160,7 @@ const sounds: Record<Sfx, () => void> = {
   switch: () => { tone('square', 300, 480, 0.04, 0.2); },
   jump: () => tone('triangle', 190, 360, 0.1, 0.3),
   land: () => { tone('sine', 110, 50, 0.1, 0.5); hiss(0.06, 0.25, 700); },
-  slide: () => hiss(0.4, 0.45, 1800),
+  slide: () => { hiss(0.4, 0.45, 1800); tone('sawtooth', 180, 80, 0.35, 0.18); }, // gravel scrape under the hiss
   crit: () => { tone('square', 1400, 2300, 0.08, 0.35); tone('square', 320, 160, 0.07, 0.35); },
   ammo: () => { tone('square', 500, 500, 0.04, 0.25); tone('square', 750, 750, 0.05, 0.25, 0.05); },
   weapon: () => { arp([330, 494, 659, 988], 0.06, 0.3); hiss(0.12, 0.4, 4000); },
@@ -201,6 +201,26 @@ const sounds: Record<Sfx, () => void> = {
     }
   },
 };
+
+/** Effects with no Sfx name, for Codex to trigger directly via playEffect(). */
+export type Effect = 'compactor-warn' | 'compactor-close' | 'compactor-reopen' | 'slide' | 'pirate';
+
+const effects: Record<Effect, () => void> = {
+  // Blinking warning: three flat beeps.
+  'compactor-warn': () => { for (let i = 0; i < 3; i++) tone('square', 1100, 1100, 0.08, 0.3, i * 0.3); },
+  // Heavy press: a low crunch with a hiss of steam.
+  'compactor-close': () => { tone('sawtooth', 150, 35, 0.55, 0.7); hiss(0.45, 0.8, 1500); tone('square', 90, 30, 0.35, 0.6, 0.08); },
+  // Hydraulic release: a rising whine and a sigh.
+  'compactor-reopen': () => { tone('sawtooth', 60, 140, 0.5, 0.35); hiss(0.5, 0.3, 2200); },
+  slide: () => sounds.slide(),
+  // Short original shanty: rising square arpeggio, then a falling sawtooth "arr".
+  pirate: () => { arp([262, 330, 392, 523], 0.09, 0.3); tone('sawtooth', 220, 110, 0.3, 0.35, 0.4); },
+};
+
+/** Plays a named effect now. Silent until unlockAudio() has run, like everything else here. */
+export function playEffect(name: Effect): void {
+  if (ctx && volume > 0) effects[name]();
+}
 
 export function play(list: Sfx[]): void {
   if (ctx && volume > 0) for (const s of new Set(list)) sounds[s]();
