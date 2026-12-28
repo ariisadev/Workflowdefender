@@ -149,6 +149,13 @@ const arp = (notes: number[], step: number, vol = 0.3) =>
   notes.forEach((n, i) => tone('square', n, n, step * 1.6, vol, i * step));
 
 const sounds: Record<Sfx, () => void> = {
+  pirate: () => playEffect('pirate'),
+  'compactor-warning': () => playEffect('compactor-warn'),
+  'compactor-slam': () => playEffect('compactor-close'),
+  'compactor-open': () => playEffect('compactor-reopen'),
+  crush: () => hiss(0.18, 0.6, 950),
+  launch: () => tone('triangle', 120, 600, 0.22, 0.4),
+  shred: () => hiss(0.24, 0.6, 2200),
   'fire-pistol': () => { tone('square', 900, 110, 0.12, 0.3); hiss(0.1, 0.5, 5000); },
   'fire-shotgun': () => { hiss(0.38, 1, 3200); tone('sawtooth', 220, 32, 0.3, 0.7); tone('square', 700, 420, 0.05, 0.2, 0.32); tone('square', 420, 700, 0.05, 0.2, 0.44); },
   'fire-smg': () => { tone('square', 1300, 260, 0.05, 0.22); hiss(0.05, 0.45, 7000); },
@@ -161,6 +168,9 @@ const sounds: Record<Sfx, () => void> = {
   jump: () => tone('triangle', 190, 360, 0.1, 0.3),
   land: () => { tone('sine', 110, 50, 0.1, 0.5); hiss(0.06, 0.25, 700); },
   slide: () => { hiss(0.4, 0.45, 1800); tone('sawtooth', 180, 80, 0.35, 0.18); }, // gravel scrape under the hiss
+  swing: () => { hiss(0.12, 0.3, 6500); tone('triangle', 700, 240, 0.1, 0.18); },
+  stab: () => { tone('square', 180, 60, 0.09, 0.4); hiss(0.07, 0.5, 1500); },
+  drop: () => { tone('square', 260, 90, 0.09, 0.3); hiss(0.1, 0.35, 900); },
   crit: () => { tone('square', 1400, 2300, 0.08, 0.35); tone('square', 320, 160, 0.07, 0.35); },
   ammo: () => { tone('square', 500, 500, 0.04, 0.25); tone('square', 750, 750, 0.05, 0.25, 0.05); },
   weapon: () => { arp([330, 494, 659, 988], 0.06, 0.3); hiss(0.12, 0.4, 4000); },

@@ -1,9 +1,11 @@
+import { drawSandboxPanel, sandboxItems, sandboxKey, sandboxSteps, type Sandbox } from './sandbox.ts';
 import type { GameState, Input, ModeKind } from './types.ts';
 import { activatePower, newGame, update } from './game.ts';
 import { normalizeSeed, randomSeed } from './map.ts';
 import { MODE_ORDER, MODES } from './config.ts';
 import { present, renderWorld, resizeRenderer } from './render.ts';
-import { drawDeath, drawHud, drawMenu, drawPage, type Button, type Item } from './screens.ts';
+import { drawDeath, drawHud, drawMenu, drawPage, USE_BUTTON, type Button, type Item } from './screens.ts';
+import { drawKnives, knifeItems, openKnives } from './knifeScreen.ts';
 import { loadSprites } from './sprites.ts';
 import { musicStatus, play, setMood, setVolumes, unlockAudio } from './audio.ts';
 import { makeCanvas } from './text.ts';
@@ -14,7 +16,7 @@ const screen = document.querySelector<HTMLCanvasElement>('#screen')!;
 const out = screen.getContext('2d')!;
 const [buffer, g] = makeCanvas(480, 270);
 
-type Page = 'main' | 'seed' | 'settings' | 'controls' | 'credits';
+type Page = 'main' | 'seed' | 'settings' | 'controls' | 'credits' | 'knives';
 let mode: 'menu' | 'play' | 'pause' | 'dead' = 'menu';
 let page: Page = 'main';
 let selected = 0;
@@ -64,8 +66,8 @@ function lockPointer(retry = true): void {
   (screen.requestPointerLock() as Promise<void> | undefined)?.catch(failed);
 }
 
-function begin(seed: string): void {
-  state = newGame({ mode: settings.mode, seed, reduced: settings.reduced });
+function begin(seed: string, sandbox?: true | Sandbox): void {
+  state = newGame({ mode: sandbox ? 'bypass' : settings.mode, seed, reduced: settings.reduced, sandbox });
   setMood('stop'); // so the next frame fades the track in from the top
   resume();
 }
@@ -104,7 +106,17 @@ const step = (v: number, dir: number, by: number, lo: number, hi: number) =>
   Math.round(Math.max(lo, Math.min(hi, v + dir * by)) * 100) / 100;
 const percent = (v: number) => (v ? `${Math.round(v * 100)}%` : 'OFF');
 
+const sandboxActions = {
+  power: (kind: Parameters<typeof activatePower>[1]) => { if (state) activatePower(state, kind); },
+  resume,
+  reset: () => begin('', state?.sandbox ?? true),
+  quit: toMenu,
+};
+
 function items(): Item[] {
+  if (mode === 'pause' && page === 'main' && state?.sandbox) {
+    return sandboxItems(state, state.sandbox, state.hazards, sandboxActions);
+  }
   const back: Item = { label: 'BACK', act: () => { save(); open('main'); } };
   const settingsItem: Item = { label: 'SETTINGS', act: () => open('settings') };
   const controls: Item = { label: 'CONTROLS', act: () => open('controls') };
@@ -122,6 +134,7 @@ function items(): Item[] {
       back,
     ];
   }
+  if (page === 'knives') return knifeItems(() => open('main'));
   if (page !== 'main') return [back];
   if (mode === 'pause') {
     return [{ label: 'PROCEED', act: resume }, { label: 'RESTART THIS MAP', act: () => begin(state!.map.seed) }, settingsItem, controls, quit];
@@ -140,23 +153,26 @@ function items(): Item[] {
       settings.mode = MODE_ORDER[(MODE_ORDER.indexOf(settings.mode) + d + n) % n];
       save();
     } },
+    { label: 'KNIVES', act: () => { openKnives(); open('knives'); } },
     { label: `SEED: ${settings.seed || 'RANDOM'}`, act: () => open('seed') },
     settingsItem,
     controls,
+    { label: 'SUBAGENT TORTURE MODE', act: () => begin('', true) },
     { label: 'CREDITS', act: () => open('credits') },
   ];
 }
 
-const PAGES: Record<Exclude<Page, 'main'>, () => [string, string[]]> = {
+const PAGES: Record<Exclude<Page, 'main' | 'knives'>, () => [string, string[]]> = {
   seed: () => ['CUSTOM SEED', ['same seed = same map. type or paste one.', 'letters, numbers and dashes. empty = random', '', `> ${settings.seed}_`]],
   settings: () => ['SETTINGS', ['up / down to pick, left / right to change']],
   controls: () => ['CONTROLS', [
-    'WASD move • MOUSE look • CLICK fire', 'SPACE jump • SHIFT or C slide • R reload', 'WHEEL or Q swap weapon • 1-5 pick weapon',
-    '1-3 answer an approval prompt', 'ESC or P pause • M mute', '',
-    'BUNNY HOP: tap SPACE as u land, hold A or D', 'and turn the mouse the same way', '',
+    'WASD move • MOUSE look • CLICK fire', 'SPACE jump • SHIFT or C slide • R reload', 'E take gun • G drop • T inspect • V knife',
+    '1 primary 2 pistol 3 knife 4 MG • Q/WHEEL', '1-3 answer prompts while one is open', 'ESC or P pause • M mute',
+    'HOP: tap SPACE as u land, strafe and turn', 'SLIDE under high shots, JUMP low ones', '',
     'touch: left - move, right - look + fire', 'second finger - jump, tap top - pause',
   ]],
   credits: () => ['CREDITS', [
+    'CONTEXT COMPACTOR IDEA: KEDR',
     'a game about u vs ur own subagents', '', 'renderer, menus, noise: opus', 'violence: sonnet', 'whining: haiku and user-chan',
     'maps and hopping: gpt', '', 'music (bring ur own file):', 'xi - FREEDOM DiVE', '', 'no subagents were asked for permission',
   ]],
@@ -180,12 +196,15 @@ function menuKey(e: KeyboardEvent): void {
   }
   if (e.code === 'ArrowUp' || (e.code === 'KeyW' && page !== 'seed')) selected = (selected + n - 1) % n;
   else if (e.code === 'ArrowDown' || (e.code === 'KeyS' && page !== 'seed')) selected = (selected + 1) % n;
+  else if (page === 'knives' && (e.code === 'ArrowLeft' || e.code === 'KeyA')) selected = (selected + n - 1) % n;
+  else if (page === 'knives' && (e.code === 'ArrowRight' || e.code === 'KeyD')) selected = (selected + 1) % n;
   else if (e.code === 'ArrowLeft' && list[selected].adjust) activate(selected, -1);
   else if (e.code === 'ArrowRight' && list[selected].adjust) activate(selected, 1);
   else if (e.repeat) return;
   else if (e.code === 'Enter' || (e.code === 'Space' && page !== 'seed')) activate(selected);
   else if (e.code === 'Escape' && page !== 'main') { save(); open('main'); }
-  else if (e.code === 'KeyE' && mode !== 'menu' && page === 'main') toMenu();
+  // Not right after dying: E is also the pick-up key.
+  else if (e.code === 'KeyE' && mode !== 'menu' && page === 'main' && !(mode === 'dead' && performance.now() - diedAt < 700)) toMenu();
 }
 
 // ---------- input ----------
@@ -193,6 +212,7 @@ const keys = new Set<string>();
 let mouseTurn = 0, mousePitch = 0, mouseFire = false;
 let tapped = false; // a click shorter than one frame still fires
 let hopped = false, reload = false, digit = 0, cycle = 0; // one-frame presses
+let use = false, drop = false, inspect = false, knife = false;
 let wheelAt = 0;
 let stick: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
 let look: { id: number; x: number; y: number } | null = null;
@@ -201,7 +221,7 @@ let touchedAt = -Infinity; // touches also emit fake mouse events
 function clearInput(): void {
   keys.clear();
   mouseTurn = mousePitch = digit = cycle = 0;
-  mouseFire = tapped = hopped = reload = false;
+  mouseFire = tapped = hopped = reload = use = drop = inspect = knife = false;
   stick = look = null;
 }
 
@@ -220,12 +240,20 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM' && !e.repeat && page !== 'seed') return toggleMute();
   if (mode !== 'play') return menuKey(e);
   if (e.code === 'Escape' || e.code === 'KeyP') return pause();
+  if (state?.sandbox && !e.repeat) {
+    if (e.code === 'Tab') return pause();
+    if (sandboxKey(e.code, state, state.sandbox, state.hazards, sandboxActions)) return;
+  }
   keys.add(e.code); // repeats too, so keys held through a resume keep working
   if (e.repeat) return;
   if (e.code === 'Space') hopped = true;
   else if (e.code === 'KeyR') reload = true;
   else if (e.code === 'KeyQ') cycle = 1;
-  else if (/^(Digit|Numpad)[1-5]$/.test(e.code)) digit = Number(e.code.slice(-1));
+  else if (e.code === 'KeyE') use = true;
+  else if (e.code === 'KeyG') drop = true;
+  else if (e.code === 'KeyT') inspect = true;
+  else if (e.code === 'KeyV') knife = true;
+  else if (/^(Digit|Numpad)[1-4]$/.test(e.code)) digit = Number(e.code.slice(-1));
   else if (import.meta.env.DEV && e.code === 'F9') activatePower(state!, 'dangerous'); // debug only
 });
 addEventListener('keyup', (e) => keys.delete(e.code));
@@ -262,7 +290,8 @@ screen.addEventListener('pointerdown', (e) => {
     return;
   }
   const answer = hit(e);
-  if (answer) digit = answer.id;
+  if (answer?.id === USE_BUTTON) use = true;
+  else if (answer) digit = answer.id;
   else if (e.clientY < innerHeight * 0.07) pause();
   else if (e.clientX < innerWidth / 2 && !stick) stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
   else if (e.clientX >= innerWidth / 2 && !look) { look = { id: e.pointerId, x: e.clientX, y: e.clientY }; tapped = true; }
@@ -310,10 +339,10 @@ function readInput(dt: number): Input {
     fire: tapped || mouseFire || keys.has('KeyF') || look !== null,
     jump: hopped || keys.has('Space'),
     slide: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
-    reload, cycle, digit,
+    reload, cycle, digit, use, drop, inspect, knife,
   };
   mouseTurn = mousePitch = digit = cycle = 0;
-  tapped = hopped = reload = false;
+  tapped = hopped = reload = use = drop = inspect = knife = false;
   return input;
 }
 
@@ -325,14 +354,17 @@ function tick(now: number): void {
   last = now;
 
   if (state && (mode === 'play' || mode === 'dead')) {
-    update(state, readInput(dt), dt);
+    const input = readInput(dt);
+    if (state.sandbox) {
+      for (const step of sandboxSteps(state.sandbox, input, dt)) update(state, step.input, step.dt);
+    } else update(state, input, dt);
     play(state.sfx);
     state.sfx.length = 0;
     if (state.over && mode === 'play') {
       mode = 'dead';
       open('main');
       diedAt = now;
-      isBest = state.score > (best[state.mode] ?? 0);
+      isBest = !state.sandbox && state.score > (best[state.mode] ?? 0);
       if (isBest) { best[state.mode] = state.score; save(); }
       document.exitPointerLock(); // cursor back for the buttons
     }
@@ -343,10 +375,13 @@ function tick(now: number): void {
   const calm = settings.reduced;
   if (state) renderWorld(g, state);
   if (state && mode === 'play') buttons = drawHud(g, state);
+  else if (page === 'knives') buttons = drawKnives(g, t, calm, selected);
   else if (page !== 'main') {
     const [title, lines] = PAGES[page]();
     buttons = drawPage(g, t, calm, title, lines, items(), selected, state !== null);
   } else if (state && mode === 'pause') {
+    if (state.sandbox) buttons = drawSandboxPanel(g, t, calm, state, state.sandbox, state.hazards, items(), selected);
+    else
     buttons = drawPage(g, t, calm, 'WORKFLOW PAUSED', [
       'the subagents are waiting for approval', '', `${MODES[state.mode].label} • SEED ${state.map.seed}`,
     ], items(), selected, true);

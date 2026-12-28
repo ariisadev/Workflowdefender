@@ -26,6 +26,15 @@ Recommended: 128x80 up to 256x160 px. The game tilts the picture and adds the mu
 
 `weapon.png` and `weapon-fire.png` from the first version still work and mean the pistol.
 
+## Knives
+Point **left**, grip on the right, transparent background, square-ish (64x64 to 256x256 px). Cosmetic only.
+
+| File | Replaces |
+|---|---|
+| `knife-<model>.png` | that model in every skin. Models: `default`, `butterfly`, `karambit`, `bayonet`, `m9`, `flip`, `daggers`, `talon` |
+| `knife-<model>-<skin>.png` | one model and skin |
+| `skin-<skin>.png` | the blade texture of a skin. Skins: `steel`, `fade`, `crimson`, `blackout`, `blue`, `ultraviolet`, `damascus`, `marble`, `neon`, `rgb`, `overflow`, `pirate` |
+
 ## Pickups and projectiles
 Square, transparent background, centred. Recommended: 32x32 up to 128x128 px.
 
@@ -37,3 +46,5 @@ Square, transparent background, centred. Recommended: 32x32 up to 128x128 px.
 | `pickup-dangerous.png` | the legendary `--dangerously-skip-permissions` |
 | `pickup-shotgun.png`, `pickup-smg.png`, `pickup-revolver.png`, `pickup-machinegun.png` | weapons on the map. Without it, your `weapon-*.png` is used. These may be wide |
 | `shot.png` | the question a sonnet throws at you |
+
+Shared artwork can use `subagent-normal.png` and `subagent-panic.png` with the same full-body alignment as the model-specific sprites. The game still scales each subagent type independently. Use a roughly square transparent `subagent-portrait.png` for the results screen. The default portrait is procedural. Obtain the artist's distribution permission before publishing supplied art.

@@ -1,6 +1,7 @@
 // The "may i?" prompts: one at a time, never pausing the game.
 import type { Enemy, GameState } from './types.ts';
 import { ENEMIES, MODES, RAGE, WEAPONS } from './config.ts';
+import { ammoKind } from './inventory.ts';
 import { ANSWER_LINES, QUESTIONS, RAGE_LINES, RUDE_LINES } from './content.ts';
 
 const DIGIT_LOCK = 0.35; // so nobody answers or switches weapon by accident
@@ -46,9 +47,9 @@ function answer(s: GameState, e: Enemy, choice: number): void {
     e.windup = 0;
     say(s, e, pick(RUDE_LINES));
   } else say(s, e, pick(ANSWER_LINES));
-  const kind = s.weapon === 'machinegun' ? s.previousWeapon : s.weapon;
-  const ammo = s.arsenal[kind];
-  if (ammo) ammo.reserve = Math.min(WEAPONS[kind].maxReserve, ammo.reserve + Math.ceil(WEAPONS[kind].mag / 2));
+  const kind = ammoKind(s);
+  const ammo = kind && s.arsenal[kind];
+  if (kind && ammo) ammo.reserve = Math.min(WEAPONS[kind].maxReserve, ammo.reserve + Math.ceil(WEAPONS[kind].mag / 2));
   const points = Math.round(ANSWER_POINTS * MODES[s.mode].score);
   s.score += points;
   s.popups.push({ x: e.x, y: e.y, z: e.z + ENEMIES[e.kind].height, text: `+${points}`, age: 0 });

@@ -1,5 +1,8 @@
 import type { GameState, PowerKind } from './types.ts';
-import { HYPER_SPEED, MODES, WEAPONS, WEAPON_ORDER } from './config.ts';
+import { HYPER_SPEED, MODES, MOVE, WEAPONS } from './config.ts';
+import { useTarget } from './game.ts';
+import { hasAmmo, SLOT, SLOT_KEYS } from './inventory.ts';
+import { KNIFE_MODELS, KNIFE_SKINS, loadout } from './knives.ts';
 import { hsl, neonBox, rainbow, text, textWidth, wrap } from './text.ts';
 import { DANGER_TIME } from './game.ts';
 import { sprite } from './sprites.ts';
@@ -16,7 +19,10 @@ const POWER: Record<PowerKind, [string, number, number]> = {
   dangerous: ['', 45, 10], // has its own big indicator
 };
 
-/** Returns the tappable answers of an open approval prompt. */
+/** Button id of the on-screen "[E] take" prompt, so touch players can use it. */
+export const USE_BUTTON = 10;
+
+/** Returns the tappable answers of an open approval prompt, and the pick-up prompt. */
 export function drawHud(g: Ctx, s: GameState): Button[] {
   const W = g.canvas.width, H = g.canvas.height, hue = s.time * (s.reduced ? 15 : 60);
 
@@ -28,10 +34,19 @@ export function drawHud(g: Ctx, s: GameState): Button[] {
   bar(g, 8, 38, 104, hp, hue);
   text(g, `USAGE LEFT ${Math.ceil(hp * 100)}%`, 8, 46, 1, hp < 0.3 ? '#ff4d6d' : '#d9d0f5');
 
+  // Slide cooldown: fills back up, and says so when ready.
+  const cool = (s.player.slideCooldown ?? 0) / MOVE.slideCooldown;
+  const slideColor = s.player.sliding ? '#ffe14d' : cool > 0 ? '#6a6090' : '#7dffb2';
+  text(g, 'SLIDE', 8, 57, 1, slideColor);
+  g.fillStyle = '#000a';
+  g.fillRect(47, 57, 67, 7);
+  g.fillStyle = slideColor;
+  g.fillRect(48, 58, Math.round(65 * (1 - cool)), 5);
+
   // Upper right
   const sp = s.player.speed, stage = sp >= HYPER_SPEED ? 'HYPER' : sp >= 1.15 ? 'ACCEL' : 'SPD';
   text(g, `${stage} ${sp.toFixed(1)}x`, W - 6, 10, 1, hue + 90, 'right');
-  bar(g, W - 102, 22, 94, Math.min(1, sp / 4), hue + 120);
+  bar(g, W - 102, 22, 94, Math.min(1, sp / MOVE.maxHopSpeed), hue + 120);
   let y = 32;
   if (stage !== 'SPD') {
     neonBox(g, W - 103, y, 96, 58, stage === 'HYPER' ? 'rainbow' : 18, hue, '#05020cd0');
@@ -88,33 +103,54 @@ export function drawHud(g: Ctx, s: GameState): Button[] {
 
   // Crosshair: four differently coloured arms that breathe and kick with recoil
   const cx = W >> 1, cy = H >> 1;
-  const gap = 3 + Math.round(s.recoil * 5 + (s.reduced ? 0 : Math.sin(s.time * 5)));
+  // The gap is the real bullet cone, plus a little recoil kick.
+  const gap = 3 + Math.round(s.cone * Math.max(W / 1.62, H * 0.72) + s.recoil * 3);
   [[-gap - 5, 0, 5, 2], [0, -gap - 5, 2, 5], [gap + 2, 0, 5, 2], [0, gap + 2, 2, 5]].forEach(([x, dy, w, h], i) => {
     g.fillStyle = '#000';
     g.fillRect(cx + x - 1, cy + dy - 1, w + 2, h + 2);
     g.fillStyle = hsl(hue * 2 + i * 90, 65);
     g.fillRect(cx + x, cy + dy, w, h);
   });
-  return drawPrompt(g, s, hue);
+  return [...drawPrompt(g, s, hue), ...drawUse(g, s, hue)];
+}
+
+function drawUse(g: Ctx, s: GameState, hue: number): Button[] {
+  const item = useTarget(s);
+  if (!item) return [];
+  const kind = item.kind as keyof typeof WEAPONS, stats = WEAPONS[kind];
+  const old = (Object.keys(s.arsenal) as (keyof typeof WEAPONS)[]).find((k) => SLOT[k] === SLOT[kind]);
+  const same = old === kind && !item.ammo;
+  const label = `[E] ${same ? 'AMMO FROM' : old ? `SWAP ${WEAPONS[old].name} FOR` : 'TAKE'} ${stats.name}${item.ammo ? ` ${item.ammo.mag}/${item.ammo.reserve}` : ''}`;
+  const w = textWidth(label) + 12, x = Math.round((g.canvas.width - w) / 2), y = (g.canvas.height >> 1) + 30;
+  neonBox(g, x, y, w, 17, 'rainbow', hue);
+  text(g, label, x + 6, y + 5, 1, '#fff');
+  return [{ x, y, w, h: 17, id: USE_BUTTON }];
 }
 
 function drawAmmo(g: Ctx, s: GameState): void {
-  const W = g.canvas.width, H = g.canvas.height, stats = WEAPONS[s.weapon], ammo = s.arsenal[s.weapon];
-  if (!ammo) return;
-  const free = s.powers.some((p) => p.kind === 'dangerous');
-  const low = !free && ammo.mag <= Math.ceil(stats.mag * 0.25);
+  const W = g.canvas.width, H = g.canvas.height;
   const y = H - 40;
   g.fillStyle = '#05020cb0';
   g.fillRect(W - 122, y - 4, 118, 38);
+  // Slots: 1 primary, 2 secondary, 3 knife, 4 machine gun
+  SLOT_KEYS.forEach((slot, i) => {
+    const has = slot === 'knife' || Object.keys(s.arsenal).some((k) => SLOT[k as keyof typeof WEAPONS] === slot);
+    text(g, String(i + 1), W - 118 + i * 9, y + 17, 1, slot === SLOT[s.weapon] ? '#ffe14d' : has ? '#8f86b0' : '#332b4a', 'left', 0, false);
+  });
+  if (s.weapon === 'knife') {
+    const k = loadout();
+    text(g, KNIFE_MODELS.find((m) => m.id === k.model)!.name, W - 8, y, 1, '#fff', 'right');
+    text(g, KNIFE_SKINS.find((q) => q.id === k.skin)!.name, W - 8, y + 28, 1, '#ffe14d', 'right');
+    return;
+  }
+  const stats = WEAPONS[s.weapon], ammo = s.arsenal[s.weapon];
+  if (!ammo) return;
+  const free = s.powers.some((p) => p.kind === 'dangerous');
+  const low = !free && ammo.mag <= Math.ceil(stats.mag * 0.25);
   text(g, stats.name, W - 8, y, 1, '#fff', 'right');
   const reserve = free ? '' : `/${ammo.reserve}`;
   text(g, reserve, W - 8, y + 17, 1, '#c9bfe8', 'right');
   text(g, free ? 'NO LIMITS' : String(ammo.mag), W - 10 - textWidth(reserve), y + 11, free ? 1 : 2, low ? '#ff4d6d' : '#ffe14d', 'right');
-  // Owned weapons
-  WEAPON_ORDER.forEach((k, i) => {
-    const has = s.arsenal[k];
-    text(g, String(i + 1), W - 118 + i * 9, y + 17, 1, k === s.weapon ? '#ffe14d' : has ? '#8f86b0' : '#332b4a', 'left', 0, false);
-  });
   g.fillStyle = '#000';
   g.fillRect(W - 118, y + 28, 110, 3);
   if (s.reload) {
@@ -124,7 +160,7 @@ function drawAmmo(g: Ctx, s: GameState): void {
   } else {
     g.fillStyle = low ? '#ff4d6d' : '#7dffb2';
     g.fillRect(W - 118, y + 28, 110 * (free ? 1 : ammo.mag / stats.mag), 3);
-    if (low) text(g, ammo.mag + ammo.reserve === 0 ? 'NO AMMO' : ammo.reserve ? '[R] RELOAD' : 'LOW AMMO', (W >> 1) + 1, (H >> 1) + 16, 1, '#ff4d6d', 'center');
+    if (low) text(g, !hasAmmo(s, s.weapon) ? 'NO AMMO' : ammo.reserve ? '[R] RELOAD' : 'LOW AMMO', (W >> 1) + 1, (H >> 1) + 16, 1, '#ff4d6d', 'center');
   }
 }
 
@@ -132,7 +168,7 @@ function drawAmmo(g: Ctx, s: GameState): void {
 function drawPrompt(g: Ctx, s: GameState, hue: number): Button[] {
   const a = s.approval;
   if (!a || s.powers.some((p) => p.kind === 'dangerous')) return [];
-  const w = 196, x = 6, top = 62, chars = Math.floor((w - 12) / 7);
+  const w = 196, x = 6, top = 70, chars = Math.floor((w - 12) / 7);
   const urgent = a.left < 3;
   const question = wrap(a.question.text, chars);
   const options = a.question.options.map((o, i) => wrap(`[${i + 1}] ${o}`, chars));
@@ -206,10 +242,10 @@ export function drawConfetti(g: Ctx, t: number, calm: boolean): void {
 }
 
 /** Menu rows, centred. The selected one is bright with arrows; the rest are dim. */
-function drawItems(g: Ctx, items: Item[], selected: number, top: number, hue: number): Button[] {
+function drawItems(g: Ctx, items: Item[], selected: number, top: number, hue: number, step = 17): Button[] {
   const c = g.canvas.width / 2;
   return items.map((it, i) => {
-    const on = i === selected, y = top + i * 17, label = it.adjust ? `< ${it.label} >` : it.label;
+    const on = i === selected, y = top + i * step, label = it.adjust ? `< ${it.label} >` : it.label;
     const w = Math.max(textWidth(label) + 28, 190);
     if (on) neonBox(g, c - w / 2, y - 5, w, 17, 'rainbow', hue, '#1a0a30d0');
     text(g, label, c, y, 1, on ? 'rainbow' : '#b9a9e0', 'center', hue * 2);
@@ -236,7 +272,7 @@ export function drawMenu(g: Ctx, t: number, calm: boolean, items: Item[], select
   text(g, 'User-chan, these subagents are disturbing', c, y + 56, 1, '#fff', 'center');
   text(g, 'your workflow.', c, y + 68, 1, '#fff', 'center');
   text(g, 'MAKE THEM PERISH!', c, y + 84, 2, 'rainbow', 'center', hue + 100);
-  const buttons = drawItems(g, items, selected, y + 124, hue);
+  const buttons = drawItems(g, items, selected, y + 119, hue, 15);
   footer.forEach((l, i) => text(g, l, c, y + 230 + i * 13, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
   return buttons;
 }
@@ -263,6 +299,8 @@ export function drawDeath(g: Ctx, t: number, calm: boolean, s: GameState, best: 
   drawConfetti(g, t, calm);
   text(g, 'WORKFLOW TERMINATED', c, y + 20, W > 440 ? 3 : 2, 'rainbow', 'center', hue + 300);
 
+  const portrait = sprite('subagent-portrait');
+  g.drawImage(portrait, c - 14, y - 10, 28, 27);
   const bw = Math.min(W - 24, 420), lines = wrap(s.deathLine, Math.floor((bw - 16) / 7));
   neonBox(g, c - bw / 2, y + 50, bw, 14 + lines.length * 15, 'rainbow', hue);
   lines.forEach((l, i) => text(g, l, c, y + 59 + i * 15, 1, '#fff', 'center'));

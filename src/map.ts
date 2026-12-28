@@ -234,3 +234,78 @@ export function makeMap(seed: string): GameMap {
     'ammo', 'tokens', 'ammo', weapons[1], 'ammo', 'tokens', 'ammo', 'ammo', 'tokens', 'ammo'] as const) place(kind);
   return map;
 }
+
+/** Footprint in whole cells. Bodies travel through it along `axis`; both ends open onto standing room. */
+export interface HazardSite { kind: 'low' | 'compactor'; axis: 'x' | 'y'; x: number; y: number; w: number; h: number; }
+
+/**
+ * Carves up to 3 slide-only shortcuts into the map and picks up to 3 corridor compactors.
+ * Everything stays connected with every hazard shut, so none can cut off the player or the enemies.
+ */
+export function addHazards(map: GameMap): HazardSite[] {
+  const { w, h, walls, start, items } = map;
+  const rand = seedRandom(`${map.seed}#HAZARDS`);
+  const shut = [...walls]; // every hazard solid
+  const sites: HazardSite[] = [];
+
+  const site = (kind: HazardSite['kind'], axis: 'x' | 'y', a: number, b: number, depth: number, width: number): HazardSite =>
+    axis === 'x' ? { kind, axis, x: a, y: b, w: depth, h: width } : { kind, axis, x: b, y: a, w: width, h: depth };
+  const all = (axis: 'x' | 'y', a: number, b: number, depth: number, width: number, wall: boolean) => {
+    const r = site('low', axis, a, b, depth, width);
+    for (let y = r.y; y < r.y + r.h; y++) for (let x = r.x; x < r.x + r.w; x++) if (isWall(map, x, y) !== wall) return false;
+    return true;
+  };
+  const distances = (blocked: boolean[], from: number) => {
+    const distance = new Int32Array(walls.length).fill(-1), queue = [from];
+    distance[from] = 0;
+    for (let i = 0; i < queue.length; i++) {
+      for (const next of [queue[i] + 1, queue[i] - 1, queue[i] + w, queue[i] - w]) {
+        if (blocked[next] || distance[next] >= 0) continue;
+        distance[next] = distance[queue[i]] + 1;
+        queue.push(next);
+      }
+    }
+    return { distance, reached: queue.length };
+  };
+  const fill = (grid: boolean[], r: HazardSite, wall: boolean) => {
+    for (let y = r.y; y < r.y + r.h; y++) grid.fill(wall, y * w + r.x, y * w + r.x + r.w);
+  };
+
+  const pickSites = (kind: HazardSite['kind'], depths: number[], widths: number[], accept: (r: HazardSite) => boolean) => {
+    const found: { r: HazardSite; order: number }[] = [];
+    for (const axis of ['x', 'y'] as const) for (const depth of depths) for (const width of widths)
+      for (let a = 3; a + depth < (axis === 'x' ? w : h) - 2; a++) for (let b = 1; b + width < (axis === 'x' ? h : w); b++) {
+        // Walled on both sides, two open cells to stand up in at either end.
+        if (all(axis, a, b, depth, width, kind === 'low') && all(axis, a, b - 1, depth, 1, true) && all(axis, a, b + width, depth, 1, true)
+          && all(axis, a - 2, b, 2, width, false) && all(axis, a + depth, b, 2, width, false))
+          found.push({ r: site(kind, axis, a, b, depth, width), order: rand(0, 1e6) });
+      }
+    found.sort((p, q) => p.order - q.order);
+    let left = 3;
+    for (const { r } of found) {
+      const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+      if (!left) return;
+      if (Math.hypot(cx - start.x, cy - start.y) < 5) continue;
+      if (sites.some((o) => Math.hypot(cx - o.x - o.w / 2, cy - o.y - o.h / 2) < 6)) continue;
+      if (!accept(r)) continue;
+      sites.push(r);
+      left--;
+    }
+  };
+
+  pickSites('low', [1, 2, 3, 4, 5], [2], (r) => {
+    const near = r.axis === 'x' ? r.y * w + r.x - 1 : (r.y - 1) * w + r.x;
+    const far = r.axis === 'x' ? r.y * w + r.x + r.w : (r.y + r.h) * w + r.x;
+    if (distances(shut, near).distance[far] < 8) return false; // not a shortcut
+    fill(walls, r, false);
+    return true;
+  });
+  pickSites('compactor', [2], [2, 3], (r) => {
+    if (items.some((i) => i.x > r.x - 1 && i.x < r.x + r.w + 1 && i.y > r.y - 1 && i.y < r.y + r.h + 1)) return false;
+    fill(shut, r, true);
+    if (distances(shut, Math.floor(start.y) * w + Math.floor(start.x)).reached === shut.filter((wall) => !wall).length) return true;
+    fill(shut, r, false);
+    return false;
+  });
+  return sites;
+}

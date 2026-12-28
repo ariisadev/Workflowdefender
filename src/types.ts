@@ -1,17 +1,22 @@
+import type { Hazards, HazardSound } from './hazards.ts';
+import type { Sandbox } from './sandbox.ts';
 // Shared contract. World units are map cells; angles are radians, 0 = +x, y grows "down" the grid.
 // Heights (z) go from 0 (floor) to WALL_HEIGHT (ceiling, see config.ts).
 
 export type EnemyKind = 'haiku' | 'sonnet' | 'opus';
 /** 'dangerous' is the legendary `--dangerously-skip-permissions` pickup. Purely an in-game joke. */
 export type PowerKind = 'fastmode' | 'sudo' | 'tokens' | 'dangerous';
-export type WeaponKind = 'pistol' | 'shotgun' | 'smg' | 'revolver' | 'machinegun';
-export type PickupKind = PowerKind | 'ammo' | WeaponKind;
+export type FirearmKind = 'pistol' | 'shotgun' | 'smg' | 'revolver' | 'machinegun';
+export type WeaponKind = FirearmKind;
+/** What is in the player's hand. */
+export type HeldKind = FirearmKind | 'knife';
+export type PickupKind = PowerKind | 'pirate' | 'ammo' | WeaponKind;
 /** Game difficulty, themed on coding-agent permission modes. */
 export type ModeKind = 'bypass' | 'acceptEdits' | 'default' | 'plan' | 'dontAsk';
 
-export type Sfx =
+export type Sfx = HazardSound | 'pirate'
   | `fire-${WeaponKind}` | 'empty' | 'reload' | 'reloaded' | 'switch'
-  | 'jump' | 'land' | 'slide'
+  | 'jump' | 'land' | 'slide' | 'swing' | 'stab' | 'drop'
   | 'hit' | 'crit' | 'purge' | 'hurt' | 'pickup' | 'ammo' | 'weapon' | 'dangerous'
   | 'enemyshot' | 'enrage' | 'ask' | 'askwarn' | 'answer'
   | 'event' | 'levelup' | 'death' | 'chatter';
@@ -39,6 +44,8 @@ export interface Player {
   pitch: number;
   grounded: boolean;
   sliding: boolean;
+  /** Seconds until the next slide is allowed. */
+  slideCooldown?: number;
   /** Camera height above the feet, eased down while sliding. */
   eye: number;
   /** 1..0 after touching down, stronger falls start higher. Camera dip. */
@@ -74,6 +81,8 @@ export interface Enemy {
   enraged: boolean;
   /** Seconds left of being too sad to move, after a rude answer. */
   stunned: number;
+  /** Height of the shot being wound up, so it can be read and dodged. */
+  aim?: 'low' | 'high';
 }
 
 /** Enemy projectile: a flying question. */
@@ -97,7 +106,10 @@ export interface Particle {
 export interface Ring { x: number; y: number; age: number; }
 /** Floating "+180" style world text. */
 export interface Popup { x: number; y: number; z: number; text: string; age: number; }
-export interface Pickup extends MapItem { age: number; /** Placed by the map: never expires. */ fixed: boolean; }
+export interface Pickup extends MapItem { age: number; /** Placed by the map: never expires. */ fixed: boolean;
+  /** Set on guns the player dropped: exactly what was in them. These never expire either. */
+  ammo?: Ammo;
+}
 export interface ActivePower { kind: PowerKind; time: number; }
 /** Lower-left chat log entry, newest first. */
 export interface FeedLine { text: string; hue: number; age: number; }
@@ -118,6 +130,8 @@ export interface Approval {
 }
 
 export interface GameState {
+  hazards: Hazards;
+  sandbox: Sandbox | null;
   mode: ModeKind;
   map: GameMap;
   player: Player;
@@ -136,9 +150,13 @@ export interface GameState {
 
   /** Owned weapons. The pistol is always present. */
   arsenal: Partial<Record<WeaponKind, Ammo>>;
-  weapon: WeaponKind;
+  weapon: HeldKind;
   /** Where to return when the machine gun runs dry. */
-  previousWeapon: WeaponKind;
+  previousWeapon: HeldKind;
+  /** 1..0 while looking the weapon over. */
+  inspect: number;
+  /** Current bullet cone half-angle, for the crosshair. */
+  cone: number;
   reload: Reload | null;
   /** 1..0 while a freshly drawn weapon is being raised; no firing until 0. */
   raising: number;
@@ -190,8 +208,14 @@ export interface Input {
   reload: boolean;
   /** Mouse wheel or Q: -1, 0, 1. */
   cycle: number;
-  /** Number key pressed this frame, 1..5, or 0. Answers a prompt if one is open, else picks a weapon. */
+  /** Number key pressed this frame, or 0. Answers a prompt if one is open, else picks a slot:
+   *  1 primary, 2 secondary, 3 knife, 4 machine gun. */
   digit: number;
+  /** One-frame presses: E pick up / exchange, G drop, T inspect, V knife. */
+  use?: boolean;
+  drop?: boolean;
+  inspect?: boolean;
+  knife?: boolean;
 }
 
 export type EventEffect = 'swarm' | 'freeze' | 'heal' | 'speed' | 'chatter';

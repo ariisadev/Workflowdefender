@@ -2,11 +2,13 @@
 // placeholder automatically. See src/sprites/README.md.
 import type { EnemyKind, PickupKind, WeaponKind } from './types.ts';
 import { WEAPON_ORDER } from './config.ts';
+import type { KnifeModel, KnifeSkin } from './knives.ts';
 import { makeCanvas, text } from './text.ts';
 
 export type SpriteName =
-  | EnemyKind | `${EnemyKind}-close` | `${EnemyKind}-enraged` | `pickup-${PickupKind}`
-  | `weapon-${WeaponKind}` | `weapon-${WeaponKind}-fire` | 'shot';
+  | 'subagent-portrait' | 'subagent-normal' | 'subagent-panic' | EnemyKind | `${EnemyKind}-close` | `${EnemyKind}-enraged` | `pickup-${PickupKind}`
+  | `weapon-${WeaponKind}` | `weapon-${WeaponKind}-fire` | 'shot'
+  | `knife-${KnifeModel}` | `knife-${KnifeModel}-${KnifeSkin}` | `skin-${KnifeSkin}`;
 
 const files = import.meta.glob('./sprites/*.{png,webp,gif}', {
   eager: true, query: '?url', import: 'default',
@@ -188,16 +190,18 @@ export function loadSprites(): void {
     sprites.set(`${kind}-close`, drone(shell, shade, shirt, letter, 'panic'));
     sprites.set(`${kind}-enraged`, drone('#ff5a4a', '#8a1420', '#3a0610', '!', 'rage'));
   }
+  sprites.set('subagent-portrait', sprite('sonnet'));
   sprites.set('pickup-tokens', pickup('#7dff6b', '+'));
   sprites.set('pickup-fastmode', pickup('#ffe14d', '>'));
   sprites.set('pickup-sudo', pickup('#ff4d6d', '#'));
+  sprites.set('pickup-pirate', pickup('#ffd34d', 'P'));
   sprites.set('pickup-dangerous', hazard());
   sprites.set('pickup-ammo', ammoBox());
   sprites.set('shot', question());
   for (const kind of WEAPON_ORDER) {
     const gun = guns[kind]();
     sprites.set(`weapon-${kind}`, gun);
-    if (kind !== 'pistol') sprites.set(`pickup-${kind}`, gun);
+    sprites.set(`pickup-${kind}`, gun);
   }
 
   for (const [path, url] of Object.entries(files)) {
@@ -212,6 +216,15 @@ export function loadSprites(): void {
         const v = variant as SpriteName;
         if (sprites.has(v) && !custom.has(v)) sprites.set(v, make());
       };
+      if (name.startsWith('subagent-') && name !== 'subagent-portrait') {
+        for (const [kind] of looks) {
+          if (name === 'subagent-normal') derive(kind, () => img);
+          if (name === 'subagent-panic') {
+            derive(`${kind}-close`, () => img);
+            derive(`${kind}-enraged`, () => enrage(img));
+          }
+        }
+      }
       derive(`${name}-close`, () => img);
       derive(`${name}-enraged`, () => enrage(img));
       if (name.startsWith('weapon-')) derive(name.replace('weapon-', 'pickup-'), () => img);

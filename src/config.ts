@@ -1,5 +1,5 @@
 // Every balancing number lives here. Units: map cells, seconds, radians.
-import type { EnemyKind, ModeKind, WeaponKind } from './types.ts';
+import type { EnemyKind, FirearmKind, ModeKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 
@@ -8,25 +8,32 @@ export const MOVE = {
   radius: 0.25,
   eye: 0.55,
   slideEye: 0.28,
+  /** Combat hitbox above the feet: what projectiles can hit. Sliding shrinks it at once. */
+  height: 0.65,
+  slideHeight: 0.38,
   /** Ground run speed at speedMul 1. */
   runSpeed: 4.6,
   groundAccel: 11,
   friction: 7,
   /** Quake-style air control: small wish speed, big acceleration = strafe jumping. */
-  airAccel: 24,
-  airWishSpeed: 1.2,
+  airAccel: 14,
+  airWishSpeed: 0.9,
   gravity: 9.5,
   jumpSpeed: 3.1,
   /** A jump pressed this long before landing still counts, and then no friction is applied. */
   jumpBuffer: 0.12,
   /** Holding jump keeps hopping, but only a fresh, well-timed press gains hopBonus. */
   autoHop: true,
-  hopBonus: 1.05,
+  hopBonus: 1.03,
   /** Hard limits as multiples of runSpeed, without and with the legendary power-up. */
-  maxHopSpeed: 3.2,
+  maxHopSpeed: 1.9,
   maxDangerSpeed: 4.6,
-  slideFriction: 1.1,
-  slideBoost: 1.25,
+  slideFriction: 0.8,
+  /** Entry kick, never pushing past slideBoostCap x run speed; faster entries keep their speed. */
+  slideBoost: 1.08,
+  slideBoostCap: 1.3,
+  /** Speed (x run speed) you can always manage while forced to stay low. */
+  crawlSpeed: 0.5,
   slideMinSpeed: 0.9,
   slideCooldown: 0.8,
   maxPitch: 0.75,
@@ -62,7 +69,7 @@ export interface WeaponStats {
   climb: number;
 }
 
-export const WEAPONS: Record<WeaponKind, WeaponStats> = {
+export const WEAPONS: Record<FirearmKind, WeaponStats> = {
   pistol: {
     name: 'PISTOL', mag: 12, reserve: 48, maxReserve: 96, damage: 24, pellets: 1, spread: 0.006, bloom: 0.012,
     delay: 0.19, auto: false, reload: 1.1, perShell: false, crit: 1.75, pierce: 0, falloff: [14, 28], knockback: 1, kick: 0.6, climb: 0.008,
@@ -84,8 +91,28 @@ export const WEAPONS: Record<WeaponKind, WeaponStats> = {
     delay: 0.05, auto: true, reload: 0, perShell: false, crit: 1.25, pierce: 1, falloff: [14, 30], knockback: 2, kick: 0.55, climb: 0.005,
   },
 };
-export const WEAPON_ORDER: WeaponKind[] = ['pistol', 'shotgun', 'smg', 'revolver', 'machinegun'];
+/** Firearms only; the knife is always carried and lives in KNIFE. */
+export const WEAPON_ORDER: FirearmKind[] = ['pistol', 'shotgun', 'smg', 'revolver', 'machinegun'];
 export const RAISE_TIME = 0.28;
+export const INSPECT_TIME = 1.8;
+/** How close a gun on the floor must be for E. */
+export const USE_REACH = 1;
+
+/** Shared by every knife model and skin: cosmetics never change these. */
+export const KNIFE = {
+  damage: 55, delay: 0.45,
+  /** From the player to the enemy's edge, and the half-angle of the swing. */
+  range: 0.9, arc: 0.7,
+  knockback: 3, kick: 0.5,
+  /** Health for a melee kill. */
+  heal: 8,
+};
+
+/** Extra cone half-angle (radians) from moving. Deliberately small. */
+export const ACCURACY = { run: 0.01, air: 0.018, slide: 0.006 };
+
+/** Flying question heights: jump the low one, slide under the high one. */
+export const SHOT_HEIGHT = { low: 0.3, high: 0.52 };
 
 export interface EnemyStats {
   hp: number; speed: number; damage: number; radius: number;

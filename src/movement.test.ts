@@ -81,18 +81,18 @@ test('a fresh buffered jump preserves momentum and gains speed over a held jump'
   const opts = { danger: false, sfx: [] as Sfx[] };
   for (const p of [fresh, held]) {
     movePlayer(map, p, { ...idle, jump: true }, dt, opts);
-    p.vx = 2 * MOVE.runSpeed;
+    p.vx = 1.5 * MOVE.runSpeed;
   }
   for (let i = 0; i < 170; i++) {
     movePlayer(map, fresh, { ...idle, jump: fresh.vz < 0 && fresh.z < 0.2 }, dt, opts);
     movePlayer(map, held, { ...idle, jump: true }, dt, opts);
   }
-  assert.equal(held.speed, 2);
+  assert.equal(held.speed, 1.5);
   assert.ok(fresh.speed > held.speed);
   assert.ok(fresh.z > 0.1 && held.z > 0.1);
 });
 
-test('a strafing jump script climbs to the cap in 8–12 hops', () => {
+test('a strafing jump script earns the cap over several hops', () => {
   const map = emptyMap();
   const p = player();
   const opts = { danger: false, sfx: [] as Sfx[] };
@@ -108,7 +108,7 @@ test('a strafing jump script climbs to the cap in 8–12 hops', () => {
     movePlayer(map, p, { ...idle, strafe: 1, turn: angle - p.angle, jump }, dt, opts);
     if (opts.sfx.includes('jump')) hops++;
     opts.sfx.length = 0;
-    crossedDoubleSpeed ||= p.speed > 2;
+    crossedDoubleSpeed ||= p.speed > 1.6;
     if (p.speed >= MOVE.maxHopSpeed - 1e-9) {
       capped = true;
       break;
@@ -116,7 +116,7 @@ test('a strafing jump script climbs to the cap in 8–12 hops', () => {
   }
   assert.ok(crossedDoubleSpeed);
   assert.ok(capped);
-  assert.ok(hops >= 4 && hops <= 9, `Reached cap in ${hops} hops`);
+  assert.ok(hops >= 3 && hops <= 9, `Reached cap in ${hops} hops`);
 });
 
 test('slide boosts speed, lowers the eye, and can be jumped out of', () => {
@@ -197,5 +197,58 @@ test('movement is consistent at 60, 144 and 240 Hz and clamps pitch both ways', 
     assert.ok(Math.abs(a.speed - b.speed) < a.speed * 0.05);
     assert.ok(Math.abs(a.walked - b.walked) < a.walked * 0.05);
     assert.ok(Math.abs(a.angle - b.angle) < 1e-10);
+  }
+});
+
+test('the normal hop cap is below 2x', () => {
+  assert.ok(MOVE.maxHopSpeed >= 1.8 && MOVE.maxHopSpeed <= 2);
+});
+
+test('sliding keeps fast entries, barely boosts slow ones, and cools down', () => {
+  const map = emptyMap();
+  const speedAfterEntry = (entry: number) => {
+    const p = player();
+    p.vx = entry * MOVE.runSpeed;
+    movePlayer(map, p, { ...idle, slide: true }, dt, { danger: false, sfx: [] });
+    assert.ok(p.sliding);
+    return Math.hypot(p.vx, p.vy) / MOVE.runSpeed;
+  };
+  assert.ok(Math.abs(speedAfterEntry(1) - MOVE.slideBoost) < 0.02);
+  assert.ok(Math.abs(speedAfterEntry(1.7) - 1.7) < 0.02, 'momentum is preserved, not multiplied');
+
+  const p = player();
+  p.vx = MOVE.runSpeed;
+  const opts = { danger: false, sfx: [] as Sfx[] };
+  movePlayer(map, p, { ...idle, slide: true }, 0.1, opts);
+  movePlayer(map, p, idle, dt, opts);
+  assert.ok(p.slideCooldown! > MOVE.slideCooldown - 0.02);
+  p.vx = MOVE.runSpeed;
+  movePlayer(map, p, { ...idle, slide: true }, dt, opts);
+  assert.equal(p.sliding, false, 'still cooling down');
+  movePlayer(map, p, idle, MOVE.slideCooldown, opts);
+  p.vx = MOVE.runSpeed;
+  movePlayer(map, p, { ...idle, slide: true }, dt, opts);
+  assert.ok(p.sliding);
+});
+
+test('low passages: walking and jumping are stopped, a slide gets through and never gets stuck', () => {
+  const map = emptyMap();
+  const lowAt = (x: number) => x >= 103 && x < 107;
+  for (const hz of [30, 60, 144, 240]) {
+    const opts = { danger: false, sfx: [] as Sfx[], lowAt };
+    const walker = player();
+    for (let i = 0; i < hz * 2; i++) movePlayer(map, walker, { ...idle, forward: 1, jump: i % hz === 0 }, 1 / hz, opts);
+    assert.ok(walker.x + MOVE.radius <= 103 + 1e-6, `${hz}Hz walker at ${walker.x}`);
+
+    const p = player(101.5);
+    p.vx = MOVE.runSpeed;
+    // Let go of everything but "forward" halfway: the ceiling keeps the player down.
+    for (let i = 0; i < hz * 5 && p.x < 108; i++) {
+      movePlayer(map, p, { ...idle, forward: 1, slide: p.x < 104, jump: p.x > 104 && p.x < 106 }, 1 / hz, opts);
+      if (lowAt(p.x)) assert.ok(p.sliding && p.z === 0);
+    }
+    assert.ok(p.x >= 108, `${hz}Hz slider stuck at ${p.x}`);
+    movePlayer(map, p, idle, 0.5, opts);
+    assert.ok(!p.sliding);
   }
 });

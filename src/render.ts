@@ -1,7 +1,10 @@
+import { floorTexel, hazardThings } from './hazards.ts';
 import type { Enemy, GameState, WeaponKind } from './types.ts';
+import { drawKnife } from './knifeArt.ts';
+import { loadout } from './knives.ts';
 import { castRay } from './map.ts';
 import { isCustom, sprite, type SpriteName } from './sprites.ts';
-import { ENEMIES, HYPER_SPEED, WALL_HEIGHT } from './config.ts';
+import { ENEMIES, HYPER_SPEED, KNIFE, WALL_HEIGHT } from './config.ts';
 import { hsl, makeCanvas, neonBox, rainbow, text, textWidth } from './text.ts';
 
 type Ctx = CanvasRenderingContext2D;
@@ -68,7 +71,7 @@ export function resizeRenderer(w: number, h: number): void {
 }
 
 // Eased environment state, so speed jitter never makes the world flicker.
-const env = { last: 0, phase: 0, fast: 0, combo: 0 };
+const env = { last: 0, phase: 0, fast: 0, combo: 0, slide: 0 };
 
 const frac = (v: number) => v - Math.floor(v);
 
@@ -80,10 +83,11 @@ export function renderWorld(g: Ctx, s: GameState): void {
   env.last = s.time;
   env.fast += (Math.max(0, p.speed - 1) - env.fast) * Math.min(1, dt * 5);
   env.combo += ((s.multiplier - 1) / 8 - env.combo) * Math.min(1, dt * 3);
+  env.slide += ((p.sliding ? 1 : 0) - env.slide) * Math.min(1, dt * 12);
   const speed = env.fast, combo = env.combo;
   env.phase += dt * (calm ? 6 : 24 + Math.min(speed, 3) * 26 + combo * 30 + (dangerous ? 60 : 0));
   const hyper = !calm && (dangerous || speed > HYPER_SPEED - 1);
-  const halfFov = 0.68 + (calm ? 0 : Math.min(speed, 2.5) * 0.06); // zoomies widen the view
+  const halfFov = 0.68 + (calm ? 0 : Math.min(speed, 2.5) * 0.06 + env.slide * 0.07); // zoomies widen the view
   const tan = Math.tan(halfFov);
   // Portrait screens would get a letterbox-thin view, so never let the focal length drop below height.
   const focal = Math.max(W / 2 / tan, H * 0.72);
@@ -126,7 +130,10 @@ export function renderWorld(g: Ctx, s: GameState): void {
         pixels[i] = MORTAR[((hueBase + wx * 22) & 255) * SHADES + fadeX];
       } else if (fadeY && Math.abs(frac(wy * 1.5) - 0.5) > 0.5 - halfY) {
         pixels[i] = MORTAR[((hueBase + wy * 22 + 90) & 255) * SHADES + fadeY];
-      } else pixels[i] = floor[ground * SHADES + ambient];
+      } else {
+        const tile = dy > 0 ? s.hazards.tiles[(wy | 0) * s.map.w + (wx | 0)] : 0;
+        pixels[i] = tile ? floorTexel(tile, wx, wy, s.time, ambient / 31) : floor[ground * SHADES + ambient];
+      }
     }
   }
 
@@ -187,9 +194,9 @@ export function renderWorld(g: Ctx, s: GameState): void {
     depth > 0.1 && sx >= 0 && sx < W && zbuf[sx | 0] > depth;
 
   const drawBillboard = (
-    img: HTMLCanvasElement | HTMLImageElement, sx: number, depth: number, z: number, height: number,
+    img: HTMLCanvasElement | HTMLImageElement, sx: number, depth: number, z: number, height: number, stretch = 1,
   ) => {
-    const h = (height * focal) / depth, w = (h * img.width) / img.height;
+    const h = (height * focal) / depth, w = (h * img.width * stretch) / img.height;
     const left = sx - w / 2, top = screenY(z + height, depth);
     const end = Math.min(W, Math.ceil(left + w));
     // Draw contiguous runs of columns that are in front of the walls.
@@ -224,7 +231,9 @@ export function renderWorld(g: Ctx, s: GameState): void {
         g.globalCompositeOperation = 'source-over';
       }
       if (!visible(sx, depth)) return;
-      const mark = asking ? '?' : e.windup > 0 ? '!' : e.stunned > 0 ? ':(' : '';
+      // A shot wind-up says how to dodge it: the high one flies over a slide.
+      const dodge = e.aim === 'high' ? 'SLIDE!' : e.aim === 'low' ? 'JUMP!' : '!';
+      const mark = asking ? '?' : e.windup > 0 ? dodge : e.stunned > 0 ? ':(' : '';
       const size = Math.max(1, Math.min(4, Math.round(focal / depth / 45)));
       if (mark) text(g, mark, sx, screenY(hop + height, depth) - 9 * size, size, asking ? 'rainbow' : e.windup > 0 ? '#ff3040' : '#8fd0ff', 'center', s.time * 200);
     } });
@@ -288,6 +297,13 @@ export function renderWorld(g: Ctx, s: GameState): void {
       g.globalAlpha = 1;
     } });
   }
+  things.push(...hazardThings(g, {
+    W, H, x: p.x, y: p.y, cos, sin, plane, focal, horizon, eye, zbuf, calm,
+    paper: (kind, x, y, z, height, stretch) => {
+      const { sx, depth } = project(x, y);
+      if (depth > 0.1) drawBillboard(sprite(kind), sx, depth, z, height, stretch);
+    },
+  }, s.hazards));
   things.sort((a, b) => b.depth - a.depth);
   for (const t of things) t.draw();
 
@@ -319,7 +335,8 @@ export function renderWorld(g: Ctx, s: GameState): void {
     g.strokeRect(3, 3, W - 6, H - 6);
     g.globalAlpha = 1;
   }
-  weapon(g, s, W, H);
+  if (s.weapon === 'knife') knife(g, s, W, H);
+  else weapon(g, s, s.weapon, W, H);
   if (s.pain > 0) {
     const v = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.6);
     v.addColorStop(0, '#ff003c00');
@@ -353,8 +370,20 @@ const WEAPON_LOOK: Record<WeaponKind, { flash: number; blocks: number; hue: numb
 };
 const tints = new Map<WeaponKind, [HTMLCanvasElement, Ctx]>();
 
-function weapon(g: Ctx, s: GameState, W: number, H: number): void {
-  const p = s.player, kind = s.weapon, firing = s.flash > 0, look = WEAPON_LOOK[kind];
+function knife(g: Ctx, s: GameState, W: number, H: number): void {
+  const p = s.player, bob = s.reduced ? 0 : 1, sway = p.walked * 2;
+  const attack = 1 - s.shotCooldown / KNIFE.delay;
+  // Equipping wins, then a swing in progress, then an inspect.
+  const [anim, t] = s.raising > 0 ? ['equip', 1 - s.raising] as const
+    : s.shotCooldown > 0 ? ['attack', attack] as const
+      : s.inspect > 0 ? ['inspect', 1 - s.inspect] as const : ['equip', 1] as const;
+  const x = W * 0.76 + Math.cos(sway) * 5 * bob - (p.sliding ? W * 0.03 : 0);
+  const y = H * 0.78 + Math.abs(Math.sin(sway)) * 6 * bob + p.landing * 10 * bob;
+  drawKnife(g, loadout(), x, y, H * 0.56, { anim, t, time: s.reduced ? 0 : s.time }, 0.6);
+}
+
+function weapon(g: Ctx, s: GameState, kind: WeaponKind, W: number, H: number): void {
+  const p = s.player, firing = s.flash > 0, look = WEAPON_LOOK[kind];
   const name: SpriteName = `weapon-${kind}`;
   const own = isCustom(name);
   const img = firing && isCustom(`${name}-fire`) ? sprite(`${name}-fire`) : sprite(name);
@@ -382,8 +411,10 @@ function weapon(g: Ctx, s: GameState, W: number, H: number): void {
     art = c;
   }
   g.save();
-  g.translate(x, y);
-  g.rotate(0.44 + s.recoil * 0.22 - reload * 0.5);
+  // Inspect: lift, turn it over and back. Sliding cants the gun.
+  const look1 = s.inspect > 0 ? Math.sin(Math.PI * (1 - s.inspect)) : 0;
+  g.translate(x - look1 * W * 0.12, y - look1 * H * 0.08);
+  g.rotate(0.44 + s.recoil * 0.22 - reload * 0.5 + look1 * (0.7 + Math.sin(s.inspect * 14) * 0.12) - (p.sliding ? 0.18 * bob : 0));
   g.drawImage(art, 0, 0, width, img.height * scale);
   if (firing) {
     g.globalAlpha = s.reduced ? 0.45 : 0.95;

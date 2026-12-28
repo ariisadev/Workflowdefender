@@ -1,12 +1,20 @@
+import { PIRATE_DIALOGUE_SECONDS, PIRATE_DROP_CHANCE } from './pirate.ts';
+import { unlockPirateGold } from './knives.ts';
+import { lowAt, newHazards, rayHazard, updateHazards, type HazardHooks } from './hazards.ts';
+import { newArena, refill, updateSandbox, wander, type Sandbox } from './sandbox.ts';
 // Pure simulation: no DOM, audio or rendering. Sounds are queued as names in s.sfx.
 import type {
-  Enemy, EnemyKind, GameMap, GameState, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot, WeaponKind,
+  Ammo, Enemy, EnemyKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
 } from './types.ts';
-import { COMBAT, ENEMIES, MODES, MOVE, RAGE, RAISE_TIME, WALL_HEIGHT, WEAPONS, WEAPON_ORDER } from './config.ts';
-import { castRay, clearPath, isWall, makeMap, moveCircle, randomSeed } from './map.ts';
-import { movePlayer } from './movement.ts';
+import {
+  ACCURACY, COMBAT, ENEMIES, INSPECT_TIME, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, USE_REACH, WALL_HEIGHT,
+  WEAPONS, WEAPON_ORDER,
+} from './config.ts';
+import { ammoKind, hasAmmo, heldList, isFirearm, selectable, SLOT, SLOT_KEYS } from './inventory.ts';
+import { addHazards, castRay, clearPath, isWall, makeMap, moveCircle, randomSeed } from './map.ts';
+import { hitTop, movePlayer } from './movement.ts';
 import { newPrompts, say, updateApprovals, type Prompts } from './approvals.ts';
-import { COMBO_LINES, DEATH_LINES, DIALOGUE, EVENTS, PANIC_LINES } from './content.ts';
+import { COMBO_LINES, DEATH_LINES, DIALOGUE, EVENTS, PANIC_LINES, PIRATE_DIALOGUE } from './content.ts';
 
 const SPEED_RISE = 6; // speedMul units per second
 const SPEED_FALL = 0.4;
@@ -31,7 +39,6 @@ const HARD_CAP = 30; // swarms and summons may exceed the level cap, never this
 const MAX_PARTICLES = 500;
 const MAX_BUBBLES = 4;
 const SHOT_RADIUS = 0.12;
-const SHOT_Z = 0.3; // low enough to jump over
 
 // The legendary 'dangerous' power-up (a fictional in-game joke).
 export const DANGER_SPEED_MUL = 3;
@@ -64,6 +71,7 @@ interface Hidden {
   spawnIn: number;
   eventIn: number;
   chatIn: number;
+  pirateUntil: number;
   nextId: number;
   recent: string[];
   /** MAXIMUM PRODUCTIVITY has been announced this game. */
@@ -86,10 +94,12 @@ const between = (a: number, b: number) => a + Math.random() * (b - a);
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
 const hasPower = (s: GameState, kind: PowerKind) => s.powers.some((p) => p.kind === kind);
 
-export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean }): GameState {
-  const map = makeMap(opts.seed || randomSeed());
+export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean; sandbox?: true | Sandbox }): GameState {
+  const arena = opts.sandbox ? newArena(opts.sandbox === true ? undefined : opts.sandbox) : null;
+  const map = arena?.map ?? makeMap(opts.seed || randomSeed());
+  const hazards = arena?.hazards ?? newHazards(map, addHazards(map));
   const s: GameState = {
-    mode: opts.mode, map,
+    mode: opts.mode, map, hazards, sandbox: arena?.sandbox ?? null,
     player: {
       x: map.start.x, y: map.start.y, z: 0, vx: 0, vy: 0, vz: 0, angle: map.start.angle, pitch: 0,
       grounded: true, sliding: false, eye: MOVE.eye, landing: 0, hp: COMBAT.playerHp, maxHp: COMBAT.playerHp,
@@ -98,7 +108,7 @@ export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean }
     enemies: [], shots: [], particles: [], rings: [], popups: [], pickups: [], powers: [], boosts: [], feed: [],
     banner: null,
     arsenal: { pistol: { mag: WEAPONS.pistol.mag, reserve: WEAPONS.pistol.reserve } },
-    weapon: 'pistol', previousWeapon: 'pistol', reload: null, raising: 0,
+    weapon: 'pistol', previousWeapon: 'pistol', reload: null, raising: 0, inspect: 0, cone: 0,
     approval: null, ignored: 0,
     score: 0, kills: 0, multiplier: 1, comboTime: 0, time: 0, level: 1,
     recoil: 0, flash: 0, shotCooldown: 0, shake: 0, pain: 0, surge: null,
@@ -108,7 +118,7 @@ export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean }
   s.pickups = map.items.slice(0, sites).map((item) => ({ ...item, age: 0, fixed: true }));
   hidden.set(s, {
     flow: new Int32Array(map.w * map.h), cell: -1, cut: new Int32Array(map.w * map.h), cutCell: -1,
-    freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, nextId: 1, recent: [], maxed: false,
+    freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, pirateUntil: 0, nextId: 1, recent: [], maxed: false,
     prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
     respawns: [], brains: new WeakMap(),
   });
@@ -142,7 +152,7 @@ function announce(s: GameState, text: string): boolean {
 const bubbles = (s: GameState) => s.enemies.filter((e) => e.lineTime > 0).length;
 
 function speak(s: GameState, h: Hidden, e: Enemy): void {
-  const lines = hasPower(s, 'dangerous') ? PANIC_LINES : DIALOGUE;
+  const lines = hasPower(s, 'dangerous') ? PANIC_LINES : s.time < h.pirateUntil ? PIRATE_DIALOGUE : DIALOGUE;
   let line = pick(lines);
   for (let i = 0; i < 10 && h.recent.includes(line); i++) line = pick(lines);
   h.recent.push(line);
@@ -209,7 +219,8 @@ function director(s: GameState, h: Hidden, dt: number): void {
 function dropLoot(s: GameState, e: Enemy): void {
   const supplies = MODES[s.mode].supplies;
   const drop = (kind: PickupKind) => s.pickups.push({ kind, x: e.x, y: e.y, age: 0, fixed: false });
-  if (s.level >= 2 && Math.random() < COMBAT.dropDangerous) drop('dangerous');
+  if (!s.sandbox && Math.random() < PIRATE_DROP_CHANCE) drop('pirate');
+  else if (s.level >= 2 && Math.random() < COMBAT.dropDangerous) drop('dangerous');
   else if (e.kind === 'opus' && Math.random() < COMBAT.dropWeapon * supplies) drop(pick(WEAPON_ORDER.slice(1)));
   else if (Math.random() < COMBAT.dropPower * supplies) {
     const roll = Math.random();
@@ -217,7 +228,7 @@ function dropLoot(s: GameState, e: Enemy): void {
   } else if (e.kind === 'opus' || Math.random() < COMBAT.dropAmmo * supplies) drop('ammo');
 }
 
-function purge(s: GameState, h: Hidden, e: Enemy): void {
+function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
   s.enemies.splice(s.enemies.indexOf(e), 1);
   const stepped = s.comboTime > 0;
   s.multiplier = stepped ? Math.min(MAX_MULTIPLIER, s.multiplier + 1) : 1;
@@ -241,26 +252,32 @@ function purge(s: GameState, h: Hidden, e: Enemy): void {
   if (m >= 5 || (danger && !s.reduced)) s.rings.push({ x: e.x, y: e.y, age: -0.12 });
   s.popups.push({ x: e.x, y: e.y, z: e.z + ENEMIES[e.kind].height, text: `+${points}`, age: 0 });
   s.sfx.push('purge');
+  if (melee && s.player.hp < s.player.maxHp) {
+    s.player.hp = Math.min(s.player.maxHp, s.player.hp + KNIFE.heal);
+    s.popups.push({ x: e.x, y: e.y, z: e.z + ENEMIES[e.kind].height + 0.2, text: `+${KNIFE.heal} HP`, age: 0 });
+  }
   dropLoot(s, e);
 }
 
 // ---------- weapons ----------
 
-const hasAmmo = (s: GameState, kind: WeaponKind) => {
-  const a = s.arsenal[kind];
-  return !!a && a.mag + a.reserve > 0;
-};
-
-function switchTo(s: GameState, kind: WeaponKind): void {
-  if (kind === s.weapon || !s.arsenal[kind]) return;
-  if (s.weapon !== 'machinegun') s.previousWeapon = s.weapon;
+/** Bring `kind` up, playing its equip animation. */
+function draw(s: GameState, kind: HeldKind): void {
   s.weapon = kind;
   s.reload = null;
   s.raising = 1;
+  s.inspect = 0;
   s.sfx.push('switch');
 }
 
+function switchTo(s: GameState, kind: HeldKind): void {
+  if (kind === s.weapon || (kind !== 'knife' && !s.arsenal[kind])) return;
+  if (s.weapon !== 'machinegun') s.previousWeapon = s.weapon;
+  draw(s, kind);
+}
+
 function startReload(s: GameState): void {
+  if (s.weapon === 'knife') return;
   const w = WEAPONS[s.weapon], a = s.arsenal[s.weapon]!;
   if (s.reload || !w.reload || a.mag >= w.mag || !a.reserve || hasPower(s, 'dangerous')) return;
   s.reload = { left: w.reload, total: w.reload };
@@ -268,7 +285,7 @@ function startReload(s: GameState): void {
 }
 
 function tickReload(s: GameState, dt: number): void {
-  if (!s.reload || (s.reload.left -= dt) > 0) return;
+  if (!s.reload || s.weapon === 'knife' || (s.reload.left -= dt) > 0) return;
   const w = WEAPONS[s.weapon], a = s.arsenal[s.weapon]!;
   const n = Math.min(w.perShell ? 1 : w.mag - a.mag, a.reserve);
   a.mag += n;
@@ -281,13 +298,13 @@ function tickReload(s: GameState, dt: number): void {
 }
 
 /** One bullet or pellet: a true 3D ray against enemy cylinders, walls, floor and ceiling. */
-function fireRay(s: GameState, h: Hidden, yaw: number, pitch: number): void {
+function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch: number): void {
   const { map, player: p } = s;
-  const w = WEAPONS[s.weapon];
+  const w = WEAPONS[kind];
   const sudo = hasPower(s, 'sudo');
   const dx = Math.cos(yaw), dy = Math.sin(yaw), slope = Math.tan(pitch), eye = p.z + p.eye;
   const flat = slope < 0 ? eye / -slope : slope > 0 ? (WALL_HEIGHT - eye) / slope : Infinity;
-  const stop = Math.min(castRay(map, p.x, p.y, dx, dy).dist, Math.max(0, flat));
+  const stop = Math.min(castRay(map, p.x, p.y, dx, dy).dist, rayHazard(s.hazards, p.x, p.y, eye, dx, dy, slope), Math.max(0, flat));
 
   const hits: { e: Enemy; t: number; head: boolean }[] = [];
   for (const e of s.enemies) {
@@ -327,18 +344,41 @@ function fireRay(s: GameState, h: Hidden, yaw: number, pitch: number): void {
   }
 }
 
-function shoot(s: GameState, h: Hidden): void {
-  const w = WEAPONS[s.weapon], p = s.player;
+/** One swing at the nearest subagent in front, within reach and not behind a wall. */
+function stab(s: GameState, h: Hidden): void {
+  const p = s.player;
+  s.shotCooldown = KNIFE.delay * (hasPower(s, 'fastmode') ? 0.55 : 1);
+  s.recoil = KNIFE.kick;
+  s.sfx.push('swing');
+  const dist = (e: Enemy) => Math.hypot(e.x - p.x, e.y - p.y) - ENEMIES[e.kind].radius;
+  const [e] = s.enemies.filter((e) => {
+    const off = Math.atan2(e.y - p.y, e.x - p.x) - p.angle;
+    return dist(e) <= KNIFE.range && Math.abs(Math.atan2(Math.sin(off), Math.cos(off))) <= KNIFE.arc
+      && p.z < e.z + ENEMIES[e.kind].height && clearPath(s.map, p.x, p.y, e.x, e.y);
+  }).sort((a, b) => dist(a) - dist(b));
+  if (!e) return;
+  e.hp -= hasPower(s, 'sudo') ? 9999 : KNIFE.damage;
+  e.hurt = 0.12;
+  const b = brain(h, e), push = KNIFE.knockback / (e.kind === 'opus' ? 3 : 1);
+  b.kx += Math.cos(p.angle) * push;
+  b.ky += Math.sin(p.angle) * push;
+  s.sfx.push('stab');
+  if (e.hp <= 0) purge(s, h, e, true);
+  else burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height / 2, s.reduced ? 3 : 9, e.hue, 20, 1);
+}
+
+function shoot(s: GameState, h: Hidden, kind: FirearmKind): void {
+  const w = WEAPONS[kind], p = s.player;
   const danger = hasPower(s, 'dangerous');
-  if (!danger) s.arsenal[s.weapon]!.mag--;
+  if (!danger) s.arsenal[kind]!.mag--;
   s.shotCooldown = w.delay * (danger ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1);
   s.recoil = w.kick;
   s.flash = 0.06;
-  s.sfx.push(`fire-${s.weapon}`);
-  const cone = w.spread + h.bloom;
+  s.sfx.push(`fire-${kind}`);
+  const cone = s.cone;
   for (let i = 0; i < w.pellets; i++) {
     const r = Math.sqrt(Math.random()) * cone, a = Math.random() * Math.PI * 2;
-    fireRay(s, h, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a));
+    fireRay(s, h, kind, p.angle + r * Math.cos(a), p.pitch + r * Math.sin(a));
   }
   h.bloom = Math.min(MAX_BLOOM, h.bloom + w.bloom);
   const before = p.pitch;
@@ -360,19 +400,23 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
   s.shotCooldown = Math.max(0, s.shotCooldown - dt);
   s.raising = Math.max(0, s.raising - dt / RAISE_TIME);
 
-  // Number keys belong to an open prompt, and are dead for a moment around one.
+  // Number keys belong to an open prompt, and are dead for a moment around one. Wheel, Q and V never are.
   if (!s.approval && h.prompts.lock <= 0 && input.digit) {
-    const kind = WEAPON_ORDER[input.digit - 1];
-    if (kind && (kind === 'pistol' || hasAmmo(s, kind))) switchTo(s, kind);
+    const slot = SLOT_KEYS[input.digit - 1];
+    const kind = heldList(s).find((k) => SLOT[k] === slot);
+    if (kind) switchTo(s, kind);
   }
   if (input.cycle) {
-    const owned = WEAPON_ORDER.filter((k) => k === 'pistol' || hasAmmo(s, k));
+    const owned = heldList(s);
     const i = owned.indexOf(s.weapon);
     switchTo(s, owned[(i + Math.sign(input.cycle) + owned.length) % owned.length]);
   }
+  if (input.knife) switchTo(s, s.weapon !== 'knife' ? 'knife' : selectable(s, s.previousWeapon) ? s.previousWeapon : heldList(s)[0]);
+  if (!s.sandbox && input.drop) dropWeapon(s);
+  if (input.use) useWeapon(s, h);
 
-  const pistol = s.arsenal.pistol!;
-  if (!pistol.reserve && pistol.mag < COMBAT.emergencyRounds) {
+  const pistol = s.arsenal.pistol;
+  if (pistol && !pistol.reserve && pistol.mag < COMBAT.emergencyRounds) {
     if ((h.emergency += dt) >= COMBAT.emergencyEvery) {
       h.emergency = 0;
       pistol.mag++;
@@ -383,17 +427,31 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
   if (danger) s.reload = null;
   else if (!hasAmmo(s, s.weapon)) {
     const dry = s.weapon;
-    const next = [...WEAPON_ORDER].reverse().find((k) => hasAmmo(s, k));
+    const next = [...WEAPON_ORDER].reverse().find((k) => hasAmmo(s, k)) ?? (s.arsenal.pistol ? 'pistol' : 'knife');
     if (dry === 'machinegun') {
-      switchTo(s, hasAmmo(s, s.previousWeapon) ? s.previousWeapon : next ?? 'pistol');
+      switchTo(s, selectable(s, s.previousWeapon) ? s.previousWeapon : next);
       delete s.arsenal.machinegun;
-    } else switchTo(s, next ?? 'pistol');
+    } else switchTo(s, next);
   }
 
+  s.inspect = Math.max(0, s.inspect - dt / INSPECT_TIME);
+  if (input.inspect && !s.reload && s.raising <= 0) s.inspect = 1;
+  if (input.fire) s.inspect = 0;
   if (input.reload) startReload(s);
+  if (s.reload) s.inspect = 0;
   tickReload(s, dt);
 
-  const w = WEAPONS[s.weapon], a = s.arsenal[s.weapon]!;
+  const held = s.weapon;
+  const speed = Math.hypot(p.vx, p.vy) / MOVE.runSpeed;
+  s.cone = held === 'knife' ? 0 : WEAPONS[held].spread + h.bloom + (!p.grounded ? ACCURACY.air
+    : p.sliding ? ACCURACY.slide : ACCURACY.run * clamp((speed - 0.3) / 0.7, 0, 1));
+
+  if (held === 'knife') {
+    h.press = 0;
+    if ((input.fire || pressed) && s.shotCooldown <= 0 && s.raising <= 0) stab(s, h);
+    return;
+  }
+  const w = WEAPONS[held], a = s.arsenal[held]!;
   const wants = w.auto || danger ? input.fire || h.press > 0 : h.press > 0;
   if (!wants || s.shotCooldown > 0 || s.raising > 0) return;
   if (s.reload) {
@@ -401,7 +459,7 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
     s.reload = null; // a fresh press interrupts shell loading
   }
   h.press = 0;
-  if (a.mag > 0 || danger) shoot(s, h);
+  if (a.mag > 0 || danger) shoot(s, h, held);
   else if (a.reserve) startReload(s);
   else {
     s.sfx.push('empty');
@@ -409,10 +467,59 @@ function updateWeapons(s: GameState, h: Hidden, input: Input, dt: number): void 
   }
 }
 
+// ---------- picking up and dropping ----------
+
+/** The floor gun E would take: the closest one in reach and in sight. */
+export function useTarget(s: GameState): Pickup | undefined {
+  const p = s.player;
+  const dist = (k: Pickup) => Math.hypot(k.x - p.x, k.y - p.y);
+  return s.pickups.filter((k) => isFirearm(k.kind) && dist(k) <= USE_REACH && clearPath(s.map, p.x, p.y, k.x, k.y))
+    .sort((a, b) => dist(a) - dist(b))[0];
+}
+
+function freshAmmo(s: GameState, kind: FirearmKind): Ammo {
+  const w = WEAPONS[kind];
+  return { mag: w.mag, reserve: Math.min(w.maxReserve, Math.round(w.reserve * MODES[s.mode].supplies)) };
+}
+
+/** Put a carried gun on the floor, ammo and all. */
+function leave(s: GameState, kind: FirearmKind, x: number, y: number): void {
+  s.pickups.push({ kind, x, y, age: 0, fixed: false, ammo: { ...s.arsenal[kind]! } });
+  delete s.arsenal[kind];
+  s.sfx.push('drop');
+}
+
+function dropWeapon(s: GameState): void {
+  const kind = s.weapon, p = s.player;
+  if (kind === 'knife' || !s.arsenal[kind]) return;
+  const x = p.x + Math.cos(p.angle) * 0.6, y = p.y + Math.sin(p.angle) * 0.6;
+  const clear = clearPath(s.map, p.x, p.y, x, y, 0.1) && !isWall(s.map, x, y);
+  leave(s, kind, clear ? x : p.x, clear ? y : p.y);
+  draw(s, heldList(s).find((k) => k !== 'knife') ?? 'knife');
+}
+
+function useWeapon(s: GameState, h: Hidden): void {
+  const item = useTarget(s);
+  if (!item) return;
+  const kind = item.kind as FirearmKind;
+  const old = WEAPON_ORDER.find((k) => s.arsenal[k] && SLOT[k] === SLOT[kind]);
+  if (old === kind && !item.ammo) { // same gun from the map: it is only ammo to you
+    if (!take(s, kind)) return;
+  } else {
+    if (old) leave(s, old, item.x, item.y);
+    s.arsenal[kind] = item.ammo ? { ...item.ammo } : freshAmmo(s, kind);
+    if (s.weapon !== 'machinegun' && s.weapon !== old) s.previousWeapon = s.weapon;
+    draw(s, kind);
+    s.sfx.push('weapon');
+  }
+  s.pickups.splice(s.pickups.indexOf(item), 1);
+  if (item.fixed) h.respawns.push({ item, left: MODES[s.mode].respawn });
+}
+
 // ---------- pickups ----------
 
 /** Adds reserve ammo, scaled by the mode. Returns false if there was no room. */
-function addReserve(s: GameState, kind: WeaponKind, rounds: number): boolean {
+function addReserve(s: GameState, kind: FirearmKind, rounds: number): boolean {
   const a = s.arsenal[kind], max = WEAPONS[kind].maxReserve;
   if (!a || a.reserve >= max) return false;
   a.reserve = Math.min(max, a.reserve + Math.max(1, Math.round(rounds * MODES[s.mode].supplies)));
@@ -441,23 +548,29 @@ export function activatePower(s: GameState, kind: PowerKind): void {
 
 /** Returns false if the item would be wasted, so it stays on the floor. */
 function take(s: GameState, kind: PickupKind): boolean {
+  if (kind === 'pirate') {
+    unlockPirateGold();
+    hidden.get(s)!.pirateUntil = s.time + PIRATE_DIALOGUE_SECONDS;
+    for (const e of s.enemies) if (e.lineTime > 0) e.line = pick(PIRATE_DIALOGUE);
+    announce(s, 'ARRR, YOUR TOKENS BE MINE.');
+    s.sfx.push('pirate');
+    return true;
+  }
   if (kind === 'tokens' && s.player.hp >= s.player.maxHp) return false;
   if (kind === 'tokens' || kind === 'fastmode' || kind === 'sudo' || kind === 'dangerous') {
     activatePower(s, kind);
     return true;
   }
   if (kind === 'ammo') {
-    const main = s.weapon === 'machinegun' ? s.previousWeapon : s.weapon;
+    const main = ammoKind(s);
     let used = false;
     for (const k of WEAPON_ORDER) used = addReserve(s, k, WEAPONS[k].mag * (k === main ? 2 : 0.75)) || used;
     if (used) s.sfx.push('ammo');
     return used;
   }
   const w = WEAPONS[kind], owned = s.arsenal[kind];
-  if (!owned) {
-    s.arsenal[kind] = { mag: w.mag, reserve: Math.min(w.maxReserve, Math.round(w.reserve * MODES[s.mode].supplies)) };
-    switchTo(s, kind);
-  } else if (kind === 'machinegun') {
+  if (!owned) return false; // new guns are taken deliberately, with E
+  if (kind === 'machinegun') {
     if (owned.mag >= w.mag) return false;
     owned.mag = w.mag;
   } else if (!addReserve(s, kind, w.reserve)) return false;
@@ -476,7 +589,7 @@ function updatePickups(s: GameState, h: Hidden, dt: number): void {
   s.pickups = s.pickups.filter((item) => {
     item.age += dt;
     const near = Math.hypot(item.x - p.x, item.y - p.y) <= MOVE.radius + 0.3;
-    if (!near || !take(s, item.kind)) return item.fixed || item.age < PICKUP_LIFE;
+    if (!near || item.ammo || !take(s, item.kind)) return item.fixed || !!item.ammo || item.age < PICKUP_LIFE;
     if (item.fixed) h.respawns.push({ item, left: MODES[s.mode].respawn });
     return false;
   });
@@ -544,7 +657,7 @@ function fireShot(s: GameState, e: Enemy): void {
   const t = (Math.hypot(p.x - e.x, p.y - e.y) / speed) * 0.6;
   const dx = p.x + p.vx * t - e.x, dy = p.y + p.vy * t - e.y, d = Math.hypot(dx, dy) || 1;
   s.shots.push({
-    x: e.x, y: e.y, z: SHOT_Z, vx: (dx / d) * speed, vy: (dy / d) * speed, vz: 0,
+    x: e.x, y: e.y, z: SHOT_HEIGHT[e.aim ?? 'low'], vx: (dx / d) * speed, vy: (dy / d) * speed, vz: 0,
     age: 0, damage: ENEMIES[e.kind].damage * (e.enraged ? 1 + (RAGE.damage - 1) * MODES[s.mode].ragePenalty : 1), hue: e.hue,
   });
   s.sfx.push('enemyshot');
@@ -554,7 +667,7 @@ function summon(s: GameState, h: Hidden, e: Enemy): void {
   let n = 0;
   for (const [ox, oy] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
     const x = Math.floor(e.x) + ox + 0.5, y = Math.floor(e.y) + oy + 0.5;
-    if (n >= 2 || s.enemies.length >= HARD_CAP || isWall(s.map, x, y)) continue;
+    if (n >= 2 || s.enemies.length >= HARD_CAP || isWall(s.hazards.nav, x, y)) continue;
     if (Math.hypot(x - s.player.x, y - s.player.y) < 3) continue;
     addEnemy(s, h, 'haiku', x, y);
     n++;
@@ -585,7 +698,7 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   e.hurt = Math.max(0, e.hurt - dt);
   if (e.lineTime > 0 && (e.lineTime -= dt) <= 0) { e.line = ''; e.lineTime = 0; }
   if (b.kx || b.ky) {
-    moveCircle(map, e, b.kx * dt, b.ky * dt, k.radius);
+    moveCircle(s.hazards.enemyMap, e, b.kx * dt, b.ky * dt, k.radius);
     const drag = Math.exp(-8 * dt);
     b.kx = Math.abs(b.kx) < 0.05 ? 0 : b.kx * drag;
     b.ky = Math.abs(b.ky) < 0.05 ? 0 : b.ky * drag;
@@ -596,7 +709,7 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   const idle = h.freeze > 0 || e.stunned > 0;
 
   if (b.leaping) {
-    if (!idle) moveCircle(map, e, b.vx * dt, b.vy * dt, k.radius);
+    if (!idle) moveCircle(s.hazards.enemyMap, e, b.vx * dt, b.vy * dt, k.radius);
     b.vz -= MOVE.gravity * dt;
     e.z = Math.max(0, e.z + b.vz * dt);
     const touching = Math.hypot(p.x - e.x, p.y - e.y) < k.radius + MOVE.radius + 0.15;
@@ -621,6 +734,11 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   }
 
   const dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy);
+  if (s.sandbox && !s.sandbox.hostile) {
+    const [dx, dy] = wander(e, s.time);
+    moveCircle(s.hazards.enemyMap, e, dx * k.speed * dt * 0.4, dy * k.speed * dt * 0.4, k.radius);
+    return;
+  }
   const sight = clearPath(map, e.x, e.y, p.x, p.y, k.radius);
   const windUp = (attack: Attack, time: number) => { b.attack = attack; e.windup = time; };
 
@@ -635,7 +753,8 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
     }
     if (e.kind === 'sonnet' && d > 2 && d < 12) {
       b.special = between(2, 3);
-      return windUp('shot', 0.55);
+      e.aim = Math.random() < 0.5 ? 'high' : 'low';
+      return windUp('shot', 0.75);
     }
   }
   if (e.kind === 'opus' && b.special <= 0 && d > 3 && s.enemies.length < aliveCap(s)) {
@@ -644,7 +763,8 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   }
 
   let tx = p.x, ty = p.y, speed = k.speed * rate * Math.min(COMBAT.hasteCap, 1 + COMBAT.hastePerLevel * (s.level - 1));
-  if (e.kind === 'sonnet' && sight && d < 7) {
+  const steerSight = sight && clearPath(s.hazards.nav, e.x, e.y, p.x, p.y, k.radius);
+  if (e.kind === 'sonnet' && steerSight && d < 7) {
     // Hold mid range: back off when crowded, otherwise circle.
     const side = e.id % 2 ? 1 : -1, out = d < 4 ? -1 : d > 6 ? 0.6 : 0;
     tx = e.x + (dx / d) * out - (dy / d) * side;
@@ -652,10 +772,10 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
     speed *= 0.75;
   } else if (e.id % 3 === 0 && d > 3 && h.cutCell >= 0) {
     // Cutters head for where the player is going.
-    const next = downhill(map, h.cut, e.x, e.y);
+    const next = downhill(s.hazards.nav, h.cut, e.x, e.y);
     if (next) [tx, ty] = next;
-  } else if (!sight) {
-    const next = downhill(map, h.flow, e.x, e.y);
+  } else if (!steerSight) {
+    const next = downhill(s.hazards.nav, h.flow, e.x, e.y);
     if (next) [tx, ty] = next;
   } else if (e.kind === 'haiku' && d > 2) {
     // Flank: come in at an angle instead of head on.
@@ -665,11 +785,11 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
   }
   const far = Math.hypot(tx - e.x, ty - e.y);
   const step = Math.min(far, speed * dt);
-  if (far > 1e-6) moveCircle(map, e, ((tx - e.x) / far) * step, ((ty - e.y) / far) * step, k.radius);
+  if (far > 1e-6) moveCircle(s.hazards.enemyMap, e, ((tx - e.x) / far) * step, ((ty - e.y) / far) * step, k.radius);
 }
 
 function moveEnemies(s: GameState, h: Hidden, dt: number): void {
-  const { map, player: p, enemies } = s;
+  const { player: p, enemies } = s;
   for (const e of [...enemies]) moveEnemy(s, h, e, dt);
   for (let i = 0; i < enemies.length; i++) {
     const a = enemies[i], ra = ENEMIES[a.kind].radius;
@@ -679,13 +799,13 @@ function moveEnemies(s: GameState, h: Hidden, dt: number): void {
       const overlap = ra + rb - d;
       if (overlap <= 0) continue;
       const nx = d > 1e-6 ? dx / d : Math.cos(a.id), ny = d > 1e-6 ? dy / d : Math.sin(a.id);
-      moveCircle(map, a, (-nx * overlap) / 2, (-ny * overlap) / 2, ra);
-      moveCircle(map, b, (nx * overlap) / 2, (ny * overlap) / 2, rb);
+      moveCircle(s.hazards.enemyMap, a, (-nx * overlap) / 2, (-ny * overlap) / 2, ra);
+      moveCircle(s.hazards.enemyMap, b, (nx * overlap) / 2, (ny * overlap) / 2, rb);
     }
     const dx = a.x - p.x, dy = a.y - p.y, d = Math.hypot(dx, dy);
     const touch = ra + MOVE.radius;
     if (p.z < ENEMIES[a.kind].height && d < touch && d > 1e-6)
-      moveCircle(map, a, (dx / d) * (touch - d), (dy / d) * (touch - d), ra);
+      moveCircle(s.hazards.enemyMap, a, (dx / d) * (touch - d), (dy / d) * (touch - d), ra);
   }
 }
 
@@ -694,13 +814,13 @@ function moveShots(s: GameState, dt: number): void {
   s.shots = s.shots.filter((q: Shot) => {
     q.age += dt;
     const mx = q.vx * dt, my = q.vy * dt, len = Math.hypot(mx, my);
-    const wall = len > 0 ? castRay(s.map, q.x, q.y, mx / len, my / len).dist : Infinity;
+    const wall = len > 0 ? Math.min(castRay(s.map, q.x, q.y, mx / len, my / len).dist, rayHazard(s.hazards, q.x, q.y, q.z, mx / len, my / len, q.vz * dt / len)) : Infinity;
     const travel = Math.min(len, wall);
     const ux = len > 0 ? mx / len : 0, uy = len > 0 ? my / len : 0;
     // Closest approach along this step, so a fast shot cannot skip past the player.
     const along = clamp((p.x - q.x) * ux + (p.y - q.y) * uy, 0, travel);
     const near = Math.hypot(q.x + ux * along - p.x, q.y + uy * along - p.y) < MOVE.radius + SHOT_RADIUS;
-    if (near && p.z < q.z + 0.03 && p.z + p.eye + 0.1 > q.z) {
+    if (near && p.z < q.z + 0.03 && hitTop(p) > q.z) {
       hurtPlayer(s, null, q.damage);
       return false;
     }
@@ -781,7 +901,7 @@ export function update(s: GameState, input: Input, dt: number): void {
   s.time += dt;
 
   const level = 1 + Math.floor(s.time / MODES[s.mode].levelTime);
-  if (level > s.level) {
+  if (!s.sandbox && level > s.level) {
     s.level = level;
     announce(s, `LEVEL ${level}`);
     s.sfx.push('levelup');
@@ -793,14 +913,14 @@ export function update(s: GameState, input: Input, dt: number): void {
   p.speedMul = target > p.speedMul
     ? Math.min(target, p.speedMul + (danger ? DANGER_RISE : SPEED_RISE) * dt)
     : Math.max(target, p.speedMul - (p.speedMul > COMBAT.maxSpeedMul ? DANGER_FALL : SPEED_FALL) * dt);
-  movePlayer(s.map, p, input, dt, { danger, sfx: s.sfx });
+  movePlayer(s.hazards.playerMap, p, input, dt, { danger, sfx: s.sfx, lowAt: lowAt(s.hazards) });
 
   const cell = Math.floor(p.y) * s.map.w + Math.floor(p.x);
-  if (cell !== h.cell) computeFlow(s.map, h.flow, (h.cell = cell));
+  if (cell !== h.cell) computeFlow(s.hazards.nav, h.flow, (h.cell = cell));
   const cut = cutCell(s);
   if (cut !== h.cutCell) {
     h.cutCell = cut;
-    if (cut >= 0) computeFlow(s.map, h.cut, cut);
+    if (cut >= 0) computeFlow(s.hazards.nav, h.cut, cut);
   }
 
   updatePickups(s, h, dt);
@@ -810,10 +930,23 @@ export function update(s: GameState, input: Input, dt: number): void {
     s.comboTime = s.multiplier > 1 ? COMBO_DECAY_TIME : 0;
   }
 
-  director(s, h, dt);
+  if (!s.sandbox) director(s, h, dt);
   h.freeze = Math.max(0, h.freeze - dt);
   moveEnemies(s, h, dt);
+  const hooks: HazardHooks = {
+    kill: (e) => purge(s, h, e),
+    hurtPlayer: (damage) => hurtPlayer(s, null, damage),
+    compaction: () => announce(s, 'SUCCESSFUL CONTEXT COMPACTION'),
+    sound: (name) => s.sfx.push(name),
+  };
+  if (s.hazards.slabs.length) updateHazards(s.hazards, p, s.enemies, dt, hooks);
+  if (s.sandbox) updateSandbox(s, s.sandbox, s.hazards, dt, {
+    ...hooks,
+    spawn: (kind, x, y) => addEnemy(s, h, kind, x, y),
+    launch: (e, vx, vy, vz) => { Object.assign(brain(h, e), { vx, vy, vz, leaping: true }); e.windup = 0; },
+  });
   moveShots(s, dt);
+  if (s.sandbox) refill(s);
   if (p.hp <= 0) {
     s.over = true;
     s.approval = null;
@@ -822,7 +955,7 @@ export function update(s: GameState, input: Input, dt: number): void {
     s.sfx.push('death');
     return;
   }
-  updateApprovals(s, h.prompts, input.digit, dt, hasPower(s, 'dangerous'));
+  if (!s.sandbox) updateApprovals(s, h.prompts, input.digit, dt, hasPower(s, 'dangerous'));
 
   h.chatIn -= dt;
   if (h.chatIn <= 0) {
@@ -833,7 +966,7 @@ export function update(s: GameState, input: Input, dt: number): void {
   }
 
   h.eventIn -= dt;
-  if (h.eventIn <= 0) {
+  if (!s.sandbox && h.eventIn <= 0) {
     h.eventIn = between(20, 30);
     randomEvent(s, h);
   }

@@ -10,18 +10,25 @@ interface MovementState {
   jumpHeld: boolean;
   jumpBuffer: number;
   bufferedLanding: boolean;
-  slideCooldown: number;
   landingRate: number;
 }
 
 const states = new WeakMap<Player, MovementState>();
 
-export function movePlayer(
-  map: GameMap, p: Player, input: Input, dt: number, opts: { danger: boolean; sfx: Sfx[] },
-): void {
+/** Top of the player's combat hitbox, measured from the floor. */
+export const hitTop = (p: Player): number => p.z + (p.sliding ? MOVE.slideHeight : MOVE.height);
+
+export interface MoveOptions {
+  danger: boolean;
+  sfx: Sfx[];
+  /** True where the ceiling is too low to stand. Only sliding players get in, and they stay down until out. */
+  lowAt?: (x: number, y: number) => boolean;
+}
+
+export function movePlayer(map: GameMap, p: Player, input: Input, dt: number, opts: MoveOptions): void {
   let state = states.get(p);
   if (!state) {
-    state = { jumpHeld: false, jumpBuffer: 0, bufferedLanding: false, slideCooldown: 0, landingRate: 1 / landingTime };
+    state = { jumpHeld: false, jumpBuffer: 0, bufferedLanding: false, landingRate: 1 / landingTime };
     states.set(p, state);
   }
   if (input.jump && !state.jumpHeld) state.jumpBuffer = MOVE.jumpBuffer;
@@ -44,6 +51,9 @@ export function movePlayer(
   const cap = MOVE.runSpeed * (opts.danger ? MOVE.maxDangerSpeed : MOVE.maxHopSpeed);
   const runSpeed = Math.min(MOVE.runSpeed * p.speedMul, cap);
 
+  const low = (x: number, y: number) => !!opts.lowAt && [-1, 1].some((ox) =>
+    [-1, 1].some((oy) => opts.lowAt!(x + ox * MOVE.radius, y + oy * MOVE.radius)));
+
   const removeIntoWall = (nx: number, ny: number) => {
     const intoWall = Math.min(0, p.vx * nx + p.vy * ny);
     p.vx -= nx * intoWall;
@@ -55,19 +65,21 @@ export function movePlayer(
     const cos = Math.cos(angle), sin = Math.sin(angle);
     const wishX = cos * forward - sin * strafe, wishY = sin * forward + cos * strafe;
     let speed = Math.hypot(p.vx, p.vy);
-    const jump = p.grounded && (state.jumpBuffer > 0 || (MOVE.autoHop && input.jump));
-    const slide = p.grounded && !jump && input.slide && (p.sliding
+    const forced = p.grounded && low(p.x, p.y);
+    const jump = !forced && p.grounded && (state.jumpBuffer > 0 || (MOVE.autoHop && input.jump));
+    const slide = forced || (p.grounded && !jump && input.slide && (p.sliding
       ? speed >= MOVE.slideMinSpeed * runSpeed * 0.8
-      : state.slideCooldown <= 0 && speed >= MOVE.slideMinSpeed * runSpeed);
+      : (p.slideCooldown ?? 0) <= 0 && speed >= MOVE.slideMinSpeed * runSpeed));
 
-    state.slideCooldown = Math.max(0, state.slideCooldown - step);
-    if (slide && !p.sliding) {
-      p.vx *= MOVE.slideBoost;
-      p.vy *= MOVE.slideBoost;
-      speed *= MOVE.slideBoost;
+    p.slideCooldown = Math.max(0, (p.slideCooldown ?? 0) - step);
+    if (slide && !p.sliding && speed > 0) {
+      const boost = Math.max(1, Math.min(MOVE.slideBoost, runSpeed * MOVE.slideBoostCap / speed));
+      p.vx *= boost;
+      p.vy *= boost;
+      speed *= boost;
       opts.sfx.push('slide');
     }
-    if (!slide && p.sliding) state.slideCooldown = MOVE.slideCooldown;
+    if (!slide && p.sliding) p.slideCooldown = MOVE.slideCooldown;
     p.sliding = slide;
 
     if (jump) {
@@ -91,16 +103,18 @@ export function movePlayer(
       p.vy *= scale;
     }
 
-    if (p.grounded && !p.sliding) {
-      const dx = wishX * magnitude * runSpeed - p.vx;
-      const dy = wishY * magnitude * runSpeed - p.vy;
+    const crawling = forced && speed <= MOVE.crawlSpeed * runSpeed;
+    if (p.grounded && (!p.sliding || crawling)) {
+      const top = magnitude * runSpeed * (crawling ? MOVE.crawlSpeed : 1);
+      const dx = wishX * top - p.vx;
+      const dy = wishY * top - p.vy;
       const remaining = Math.hypot(dx, dy);
       if (remaining > 0) {
         const scale = Math.min(1, MOVE.groundAccel * runSpeed * step / remaining);
         p.vx += dx * scale;
         p.vy += dy * scale;
       }
-    } else if (magnitude > 0) {
+    } else if (!p.grounded && magnitude > 0) {
       const wishSpeed = MOVE.airWishSpeed * magnitude;
       const remaining = wishSpeed - (p.vx * wishX + p.vy * wishY);
       const accel = Math.max(0, Math.min(remaining, MOVE.airAccel * wishSpeed * step));
@@ -115,6 +129,11 @@ export function movePlayer(
     }
     const { x, y } = p;
     moveCircle(map, p, p.vx * step, p.vy * step, MOVE.radius, removeIntoWall);
+    if (!p.sliding && low(p.x, p.y) && !low(x, y)) { // too tall to fit: keep whichever axis stays clear
+      if (!low(p.x, y)) { p.y = y; p.vy = 0; }
+      else if (!low(x, p.y)) { p.x = x; p.vx = 0; }
+      else { p.x = x; p.y = y; p.vx = p.vy = 0; }
+    }
     if (p.grounded) p.walked += Math.hypot(p.x - x, p.y - y);
 
     p.landing = Math.max(0, p.landing - state.landingRate * step);

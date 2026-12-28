@@ -1,3 +1,4 @@
+import { newHazards } from './hazards.ts';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { activatePower, DANGER_SPEED_MUL, newGame, update } from './game.ts';
@@ -23,6 +24,7 @@ function room(): GameState {
   const s = game();
   const walls = Array.from({ length: 81 }, (_, i) => i % 9 === 0 || i % 9 === 8 || i < 9 || i >= 72);
   s.map = { ...s.map, w: 9, h: 9, walls, items: [] };
+  s.hazards = newHazards(s.map, []);
   s.pickups = [];
   Object.assign(s.player, { x: 2.5, y: 4.5, angle: 0 });
   return s;
@@ -60,7 +62,8 @@ test('five minutes of random play in every mode: nobody in walls, nothing NaN', 
           turn: (Math.random() - 0.5) * 0.2, pitch: (Math.random() - 0.5) * 0.02,
           fire: Math.random() < 0.6, jump: Math.random() < 0.4, slide: Math.random() < 0.2,
           reload: Math.random() < 0.05, cycle: Math.random() < 0.05 ? 1 : 0,
-          digit: Math.random() < 0.05 ? 1 + Math.floor(Math.random() * 5) : 0,
+          digit: Math.random() < 0.05 ? 1 + Math.floor(Math.random() * 4) : 0,
+          use: Math.random() < 0.3, drop: Math.random() < 0.02, inspect: Math.random() < 0.02, knife: Math.random() < 0.03,
         };
       }
       s.player.hp = 100; // stay alive, so the late game gets exercised
@@ -134,7 +137,7 @@ test('reload completes; switching cancels it; empty auto-reloads', () => {
   s.arsenal.smg = { mag: 1, reserve: 9 };
   s.arsenal.pistol!.mag = 5;
   update(s, { ...still, reload: true }, DT);
-  update(s, { ...still, cycle: 1 }, DT);
+  update(s, { ...still, cycle: -1 }, DT); // wheel order: primary, secondary, knife
   assert.equal(s.weapon, 'smg');
   assert.equal(s.reload, null);
   assert.equal(s.arsenal.pistol!.mag, 5);
@@ -259,7 +262,7 @@ test('answering a prompt pays; rudeness stuns; digits never switch weapons aroun
   update(s, { ...still, digit: 3 }, DT);
   assert.equal(s.weapon, 'pistol', 'switched right after answering');
   run(s, 0.5);
-  update(s, { ...still, digit: 3 }, DT);
+  update(s, { ...still, digit: 1 }, DT);
   assert.equal(s.weapon, 'smg');
 });
 
@@ -318,4 +321,13 @@ test('melee and shots can be jumped', () => {
   };
   assert.ok(hit(0));
   assert.ok(!hit(0.45));
+});
+
+test('Pirate Token pickup announces discovery and queues its sound', () => {
+  const s = room();
+  s.pickups.push({ kind: 'pirate', x: s.player.x, y: s.player.y, age: 0, fixed: false });
+  update(s, still, DT);
+  assert.equal(s.pickups.some((item) => item.kind === 'pirate'), false);
+  assert.equal(s.banner?.text, 'ARRR, YOUR TOKENS BE MINE.');
+  assert.ok(s.sfx.includes('pirate'));
 });
