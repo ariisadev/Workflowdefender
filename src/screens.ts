@@ -305,8 +305,8 @@ export function drawMenu(g: Ctx, t: number, calm: boolean, items: Item[], select
   text(g, 'User-chan, these subagents are disturbing', c, y + 56, 1, '#fff', 'center');
   text(g, 'your workflow.', c, y + 68, 1, '#fff', 'center');
   text(g, 'MAKE THEM PERISH!', c, y + 84, 2, 'rainbow', 'center', hue + 100);
-  const buttons = drawItems(g, items, selected, y + 119, hue, 15);
-  footer.forEach((l, i) => text(g, l, c, y + 230 + i * 13, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
+  const buttons = drawItems(g, items, selected, y + 116, hue, 13);
+  footer.forEach((l, i) => text(g, l, c, y + 236 + i * 13, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
   return buttons;
 }
 

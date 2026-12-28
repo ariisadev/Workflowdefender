@@ -55,6 +55,7 @@ export interface SandboxActions {
   /** Start over with newArena(old sandbox). */
   reset: () => void;
   quit: () => void;
+  music(): void;
 }
 
 /** Fresh arena and statistics; pass the old sandbox to keep the panel settings. */
@@ -235,6 +236,7 @@ export function sandboxItems(s: GameState, sb: Sandbox, hz: Hazards, act: Sandbo
     { label: '[ RUN COMPACTORS ]', act: () => triggerCompactors(hz) },
     { label: 'CLEAR SUBAGENTS', act: () => { s.enemies = []; s.shots = []; sb.pending = []; } },
     { label: 'RESET ARENA', act: act.reset },
+    { label: 'MUSIC', act: act.music },
     { label: 'QUIT TO MENU', act: act.quit },
   ];
 }
@@ -263,7 +265,7 @@ export function drawSandboxPanel(
   text(g, 'they are fictional. they still want ur approval', c, y + 30, 1, '#b9a9e0', 'center');
   const buttons = items.map((it, i) => {
     const on = i === selected, label = it.adjust ? `< ${it.label} >` : it.label;
-    const w = Math.max(textWidth(label) + 28, 210), top = y + 42 + i * 14;
+    const w = Math.max(textWidth(label) + 28, 210), top = y + 42 + i * 13;
     if (on) neonBox(g, c - w / 2, top, w, 14, 'rainbow', hue, '#1a0a30d0');
     text(g, label, c, top + 3, 1, on ? 'rainbow' : '#d9d0f5', 'center', hue * 2);
     return { x: c - w / 2, y: top, w, h: 14, id: i };

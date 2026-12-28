@@ -125,7 +125,7 @@ test('the panel drives the arena, and a reset keeps settings but not statistics'
   const calls: string[] = [];
   const act = {
     power: (k: string) => { calls.push(k); }, resume: () => { calls.push('resume'); },
-    reset: () => { calls.push('reset'); }, quit: () => { calls.push('quit'); },
+    reset: () => { calls.push('reset'); }, quit: () => { calls.push('quit'); }, music: () => { calls.push('music'); },
   };
   const row = (name: string) => sandboxItems(s, sb, hz, act).find((i) => i.label.includes(name))!;
   row('SUBAGENT:').adjust!(-2);

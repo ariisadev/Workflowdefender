@@ -1,19 +1,11 @@
+import { connectMusic, jukebox } from './musicPlayer.ts';
 import type { Sfx } from './types.ts';
 
 let ctx: AudioContext | null = null;
 let master: GainNode; // user volume
 let input: AudioNode;
 let noise: AudioBuffer;
-let volume = 1, musicVolume = 0.7;
-
-// Music: source -> filter -> mood gain -> user gain -> speakers. Kept away from the SFX distortion.
-let song: AudioBuffer | null = null;
-let songState: 'unknown' | 'loading' | 'ready' | 'missing' = 'unknown';
-let source: AudioBufferSourceNode | null = null;
-let filter: BiquadFilterNode, moodGain: GainNode, musicGain: GainNode;
-let mood: Mood = 'stop';
-export type Mood = 'stop' | 'play' | 'danger' | 'pause' | 'dead';
-export const musicStatus = () => songState;
+let volume = 1;
 
 /** Browsers only allow audio after a user gesture, so call this from one. */
 export function unlockAudio(): void {
@@ -30,87 +22,16 @@ export function unlockAudio(): void {
     noise = ctx.createBuffer(1, ctx.sampleRate / 2, ctx.sampleRate);
     const d = noise.getChannelData(0);
     for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
-    filter = ctx.createBiquadFilter();
-    filter.type = 'lowpass';
-    filter.frequency.value = 20000;
-    moodGain = ctx.createGain();
-    musicGain = ctx.createGain();
-    filter.connect(moodGain).connect(musicGain).connect(ctx.destination);
-    setVolumes(volume, musicVolume);
-    void loadSong();
+    setVolumes(volume);
+    connectMusic(ctx);
   }
   void ctx.resume();
 }
 
-export function setVolumes(sfx: number, music: number): void {
+/** Sound effects only; music has its own volume in music.ts. */
+export function setVolumes(sfx: number): void {
   volume = sfx;
-  musicVolume = music;
-  if (!ctx) return;
-  master.gain.value = sfx;
-  musicGain.gain.value = music * 0.6;
-}
-
-/** Looks for a locally supplied track; see music/README.md. Missing or broken files just mean silence. */
-async function loadSong(): Promise<void> {
-  songState = 'loading';
-  for (const ext of ['mp3', 'ogg']) {
-    try {
-      const res = await fetch(`music/freedom-dive.${ext}`);
-      // The dev server answers unknown paths with index.html, so check what came back.
-      if (!res.ok || res.headers.get('content-type')?.includes('html')) continue;
-      song = await ctx!.decodeAudioData(await res.arrayBuffer());
-      songState = 'ready';
-      const want = mood;
-      mood = 'stop';
-      setMood(want);
-      return;
-    } catch { /* unreadable: try the next one */ }
-  }
-  songState = 'missing';
-}
-
-function startSong(at: number): void {
-  source = ctx!.createBufferSource();
-  source.buffer = song;
-  source.loop = true;
-  // Skip encoder padding and silence at both ends, so the loop has no gap.
-  const d = song!.getChannelData(0), loud = (v: number) => Math.abs(v) > 0.004;
-  const first = d.findIndex(loud), last = d.findLastIndex(loud);
-  source.loopStart = Math.max(0, first) / song!.sampleRate;
-  source.loopEnd = (last > first ? last : d.length) / song!.sampleRate;
-  source.connect(filter);
-  source.start(at, source.loopStart);
-}
-
-/** Moves the music between game situations; safe to call every frame. */
-export function setMood(next: Mood): void {
-  if (next === mood) return;
-  const before = mood;
-  mood = next;
-  if (!ctx || !song) return;
-  const now = ctx.currentTime;
-  const glide = (p: AudioParam, to: number, secs: number) => {
-    p.cancelScheduledValues(now);
-    p.setValueAtTime(p.value, now);
-    p.linearRampToValueAtTime(to, now + secs);
-  };
-  if (next === 'stop' || (next === 'play' && (before === 'stop' || before === 'dead'))) {
-    source?.stop();
-    source = null;
-    if (next === 'stop') return;
-    moodGain.gain.cancelScheduledValues(now);
-    moodGain.gain.setValueAtTime(0, now);
-  }
-  if (!source) startSong(now);
-  const [level, cutoff, rate, secs] = {
-    play: [1, 20000, 1, before === 'stop' || before === 'dead' ? 2 : 0.4],
-    danger: [1.15, 20000, 1.08, 0.5],
-    pause: [0.35, 420, 1, 0.25],
-    dead: [0.5, 260, 0.55, 1.8], // tape-stop into a muffled dirge
-  }[next];
-  glide(moodGain.gain, level, secs);
-  glide(filter.frequency, cutoff, secs);
-  glide(source!.playbackRate, rate, secs);
+  if (ctx) master.gain.value = sfx;
 }
 
 function envelope(vol: number, at: number, len: number): GainNode {
@@ -222,7 +143,7 @@ const sounds: Record<Sfx, () => void> = {
 };
 
 /** Effects with no Sfx name, for Codex to trigger directly via playEffect(). */
-export type Effect = 'compactor-warn' | 'compactor-close' | 'compactor-reopen' | 'slide' | 'pirate';
+export type Effect = 'compactor-warn' | 'compactor-close' | 'compactor-reopen' | 'slide' | 'pirate' | 'boss-omen';
 
 const effects: Record<Effect, () => void> = {
   // Blinking warning: three flat beeps.
@@ -232,6 +153,8 @@ const effects: Record<Effect, () => void> = {
   // Hydraulic release: a rising whine and a sigh.
   'compactor-reopen': () => { tone('sawtooth', 60, 140, 0.5, 0.35); hiss(0.5, 0.3, 2200); },
   slide: () => sounds.slide(),
+  // Stands in for missing boss music: a detuned low swell and a cold wind, no melody.
+  'boss-omen': () => { tone('sawtooth', 62, 41, 2.4, 0.5); tone('sawtooth', 66, 39, 2.4, 0.4); hiss(2, 0.35, 500); },
   // Short original shanty: rising square arpeggio, then a falling sawtooth "arr".
   pirate: () => { arp([262, 330, 392, 523], 0.09, 0.3); tone('sawtooth', 220, 110, 0.3, 0.35, 0.4); },
 };
@@ -241,16 +164,7 @@ export function playEffect(name: Effect): void {
   if (ctx && volume > 0) effects[name]();
 }
 
-/** A second of seasick pitch. Uses detune, so it cannot fight the mood's playbackRate. */
-function distortMusic(): void {
-  if (!ctx || !source) return;
-  const now = ctx.currentTime;
-  source.detune.cancelScheduledValues(now);
-  source.detune.setValueAtTime(0, now);
-  [-500, 300, -700, 200, -350, 0].forEach((cents, i) => source!.detune.linearRampToValueAtTime(cents, now + (i + 1) * 0.2));
-}
-
 export function play(list: Sfx[]): void {
-  if (list.includes('jonkler-spawn')) distortMusic(); // music has its own volume, so muted SFX still distorts
+  if (list.includes('jonkler-spawn')) jukebox?.wobble(); // music has its own volume, so muted SFX still distorts
   if (ctx && volume > 0) for (const s of new Set(list)) sounds[s]();
 }

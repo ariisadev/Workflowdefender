@@ -7,7 +7,9 @@ import { present, renderWorld, resizeRenderer } from './render.ts';
 import { drawDeath, drawHud, drawMenu, drawPage, TOUCH_ACTIONS, TOUCH_BUTTON, USE_BUTTON, type Button, type Item } from './screens.ts';
 import { drawKnives, knifeItems, openKnives } from './knifeScreen.ts';
 import { loadSprites } from './sprites.ts';
-import { musicStatus, play, setMood, setVolumes, unlockAudio } from './audio.ts';
+import { play, playEffect, setVolumes, unlockAudio } from './audio.ts';
+import { initMusic, jukebox, updateMusic } from './musicPlayer.ts';
+import { drawMusic, musicItems, openMusic } from './musicMenu.ts';
 import { makeCanvas } from './text.ts';
 
 const MOUSE_SENS = 0.0023, KEY_TURN = 2.7, TOUCH_LOOK = 0.007;
@@ -16,7 +18,7 @@ const screen = document.querySelector<HTMLCanvasElement>('#screen')!;
 const out = screen.getContext('2d')!;
 const [buffer, g] = makeCanvas(480, 270);
 
-type Page = 'main' | 'seed' | 'settings' | 'controls' | 'credits' | 'knives';
+type Page = 'main' | 'seed' | 'settings' | 'controls' | 'credits' | 'knives' | 'music';
 let mode: 'menu' | 'play' | 'pause' | 'dead' = 'menu';
 let page: Page = 'main';
 let selected = 0;
@@ -29,7 +31,7 @@ let resumedAt = 0;
 // Settings survive reloads; storage may be blocked, in which case defaults are fine.
 const settings = {
   reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
-  sfx: 1, music: 0.7, sens: 1,
+  sfx: 1, music: 0.7, musicMuted: false, sens: 1,
   mode: 'acceptEdits' as ModeKind,
   seed: '', // empty = a new random map every run
 };
@@ -68,7 +70,7 @@ function lockPointer(retry = true): void {
 
 function begin(seed: string, sandbox?: true | Sandbox): void {
   state = newGame({ mode: sandbox ? 'bypass' : settings.mode, seed, reduced: settings.reduced, sandbox });
-  setMood('stop'); // so the next frame fades the track in from the top
+  jukebox.newRun();
   resume();
 }
 const newRun = () => begin(settings.seed || randomSeed());
@@ -84,6 +86,7 @@ function resume(): void {
 function toMenu(): void {
   mode = 'menu';
   state = null;
+  jukebox.stop();
   open('main');
   document.exitPointerLock();
 }
@@ -106,11 +109,17 @@ const step = (v: number, dir: number, by: number, lo: number, hi: number) =>
   Math.round(Math.max(lo, Math.min(hi, v + dir * by)) * 100) / 100;
 const percent = (v: number) => (v ? `${Math.round(v * 100)}%` : 'OFF');
 
+function showMusic(): void {
+  openMusic();
+  open('music');
+}
+
 const sandboxActions = {
   power: (kind: Parameters<typeof activatePower>[1]) => { if (state) activatePower(state, kind); },
   resume,
   reset: () => begin('', state?.sandbox ?? true),
   quit: toMenu,
+  music: showMusic,
 };
 
 function items(): Item[] {
@@ -118,13 +127,18 @@ function items(): Item[] {
     return sandboxItems(state, state.sandbox, state.hazards, sandboxActions);
   }
   const back: Item = { label: 'BACK', act: () => { save(); open('main'); } };
+  const music: Item = { label: 'MUSIC', act: showMusic };
   const settingsItem: Item = { label: 'SETTINGS', act: () => open('settings') };
   const controls: Item = { label: 'CONTROLS', act: () => open('controls') };
   const quit: Item = { label: 'QUIT TO MENU [E]', act: toMenu };
   if (page === 'settings') {
-    const volumes = () => { setVolumes(settings.sfx, settings.music); play(['pickup']); };
+    const volumes = () => { setVolumes(settings.sfx); play(['pickup']); };
     return [
-      { label: musicStatus() === 'missing' ? 'MUSIC: NO FILE' : `MUSIC: ${percent(settings.music)}`, adjust: (d) => { settings.music = step(settings.music, d, 0.1, 0, 1); volumes(); } },
+      { label: jukebox.ready && !jukebox.tracks.length ? 'MUSIC: NO FILE' : `MUSIC: ${percent(settings.musicMuted ? 0 : settings.music)}`, adjust: (d) => {
+        settings.music = step(settings.music, d, 0.1, 0, 1);
+        settings.musicMuted = false;
+        volumes();
+      } },
       { label: `SOUND: ${percent(settings.sfx)}`, adjust: (d) => { settings.sfx = step(settings.sfx, d, 0.1, 0, 1); volumes(); } },
       { label: `MOUSE SPEED: ${percent(settings.sens)}`, adjust: (d) => { settings.sens = step(settings.sens, d, 0.1, 0.2, 3); } },
       { label: `EFFECTS: ${settings.reduced ? 'REDUCED' : 'FULL'}`, adjust: () => {
@@ -135,9 +149,10 @@ function items(): Item[] {
     ];
   }
   if (page === 'knives') return knifeItems(() => open('main'));
+  if (page === 'music') return musicItems(settings, save, () => open('main'));
   if (page !== 'main') return [back];
   if (mode === 'pause') {
-    return [{ label: 'PROCEED', act: resume }, { label: 'RESTART THIS MAP', act: () => begin(state!.map.seed) }, settingsItem, controls, quit];
+    return [{ label: 'PROCEED', act: resume }, { label: 'RESTART THIS MAP', act: () => begin(state!.map.seed) }, music, settingsItem, controls, quit];
   }
   if (mode === 'dead') {
     return [
@@ -155,6 +170,7 @@ function items(): Item[] {
     } },
     { label: 'KNIVES', act: () => { openKnives(); open('knives'); } },
     { label: `SEED: ${settings.seed || 'RANDOM'}`, act: () => open('seed') },
+    music,
     settingsItem,
     controls,
     { label: 'SUBAGENT TORTURE MODE', act: () => begin('', true) },
@@ -162,7 +178,7 @@ function items(): Item[] {
   ];
 }
 
-const PAGES: Record<Exclude<Page, 'main' | 'knives'>, () => [string, string[]]> = {
+const PAGES: Record<Exclude<Page, 'main' | 'knives' | 'music'>, () => [string, string[]]> = {
   seed: () => ['CUSTOM SEED', ['same seed = same map. type or paste one.', 'letters, numbers and dashes. empty = random', '', `> ${settings.seed}_`]],
   settings: () => ['SETTINGS', ['up / down to pick, left / right to change']],
   controls: () => ['CONTROLS', [
@@ -196,8 +212,8 @@ function menuKey(e: KeyboardEvent): void {
   }
   if (e.code === 'ArrowUp' || (e.code === 'KeyW' && page !== 'seed')) selected = (selected + n - 1) % n;
   else if (e.code === 'ArrowDown' || (e.code === 'KeyS' && page !== 'seed')) selected = (selected + 1) % n;
-  else if (page === 'knives' && (e.code === 'ArrowLeft' || e.code === 'KeyA')) selected = (selected + n - 1) % n;
-  else if (page === 'knives' && (e.code === 'ArrowRight' || e.code === 'KeyD')) selected = (selected + 1) % n;
+  else if ((page === 'knives' || page === 'music') && !list[selected].adjust && (e.code === 'ArrowLeft' || e.code === 'KeyA')) selected = (selected + n - 1) % n;
+  else if ((page === 'knives' || page === 'music') && !list[selected].adjust && (e.code === 'ArrowRight' || e.code === 'KeyD')) selected = (selected + 1) % n;
   else if (e.code === 'ArrowLeft' && list[selected].adjust) activate(selected, -1);
   else if (e.code === 'ArrowRight' && list[selected].adjust) activate(selected, 1);
   else if (e.repeat) return;
@@ -228,10 +244,11 @@ function clearInput(): void {
 }
 
 function toggleMute(): void {
-  const on = settings.sfx > 0 || settings.music > 0;
+  const on = settings.sfx > 0 || (settings.music > 0 && !settings.musicMuted);
   settings.sfx = on ? 0 : 1;
-  settings.music = on ? 0 : 0.7;
-  setVolumes(settings.sfx, settings.music);
+  settings.musicMuted = on;
+  if (!on && !settings.music) settings.music = 0.7;
+  setVolumes(settings.sfx);
   save();
 }
 
@@ -377,13 +394,19 @@ function tick(now: number): void {
       document.exitPointerLock(); // cursor back for the buttons
     }
   }
-  setMood(!state ? 'stop' : mode === 'pause' ? 'pause' : mode === 'dead' ? 'dead'
-    : state.powers.some((p) => p.kind === 'dangerous') ? 'danger' : 'play');
+  if (updateMusic(dt, {
+    situation: !state ? 'menu' : mode === 'pause' ? 'pause' : mode === 'dead' ? 'dead' : 'play',
+    danger: state?.powers.some((p) => p.kind === 'dangerous') ?? false,
+    boss: state?.enemies.find((e) => e.kind === 'jonkler')?.id ?? null,
+    browsing: page === 'music',
+    volume: settings.musicMuted ? 0 : settings.music,
+  }) === 'fallback') playEffect('boss-omen');
 
   const calm = settings.reduced;
   if (state) renderWorld(g, state);
   if (state && mode === 'play') buttons = drawHud(g, state, touchedAt > -Infinity || matchMedia('(pointer: coarse)').matches);
   else if (page === 'knives') buttons = drawKnives(g, t, calm, selected);
+  else if (page === 'music') buttons = drawMusic(g, t, calm, items(), selected, state !== null);
   else if (page !== 'main') {
     const [title, lines] = PAGES[page]();
     buttons = drawPage(g, t, calm, title, lines, items(), selected, state !== null);
@@ -403,7 +426,8 @@ function tick(now: number): void {
 
 resize();
 loadSprites();
-setVolumes(settings.sfx, settings.music);
+setVolumes(settings.sfx);
+initMusic();
 screen.focus();
 requestAnimationFrame(tick);
 
