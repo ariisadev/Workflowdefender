@@ -32,6 +32,9 @@ let diedAt = 0;
 let isBest = false;
 let resumedAt = 0;
 let clock = newClock();
+let recordPage = 0;
+let lostCourseTime = 0;
+let blockStartJump = false;
 let category: ChallengeKind = 'any';
 let records: RunRecords = {};
 let previousBest: NonNullable<ReturnType<typeof recordRun>>['best'] = null;
@@ -46,18 +49,22 @@ const settings = {
   seed: '', // empty = a new random map every run
 };
 let best: Partial<Record<ModeKind, number>> = {};
-try {
-  Object.assign(settings, JSON.parse(localStorage.getItem('perish-settings') ?? '{}'));
-  records = JSON.parse(localStorage.getItem(RUN_RECORDS_KEY) ?? '{}') ?? {};
-  best = JSON.parse(localStorage.getItem('perish-best-modes') ?? '{}');
-} catch { /* defaults */ }
+function loadObject<T extends object>(key: string, fallback: T): T {
+  try {
+    const value: unknown = JSON.parse(localStorage.getItem(key) ?? 'null');
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as T;
+  } catch { /* use the current value */ }
+  return fallback;
+}
+Object.assign(settings, loadObject('perish-settings', {}));
+records = loadObject(RUN_RECORDS_KEY, records);
+best = loadObject('perish-best-modes', best);
 if (!(settings.mode in MODES)) settings.mode = 'acceptEdits';
 function save(): void {
-  try {
-    localStorage.setItem(RUN_RECORDS_KEY, JSON.stringify(records));
-    localStorage.setItem('perish-settings', JSON.stringify(settings));
-    localStorage.setItem('perish-best-modes', JSON.stringify(best));
-  } catch { /* not persisted */ }
+  try { localStorage.setItem('perish-settings', JSON.stringify(settings)); } catch { /* not persisted */ }
+}
+function persist(key: string, value: object): void {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* not persisted */ }
 }
 
 function resize(): void {
@@ -88,6 +95,8 @@ function lockPointer(retry = true): void {
 function begin(seed: string, sandbox?: true | Sandbox, challenge?: ChallengeKind): void {
   state = newGame({ mode: sandbox ? 'bypass' : settings.mode, seed, reduced: settings.reduced, sandbox, challenge });
   clock = newClock();
+  lostCourseTime = 0;
+  blockStartJump = false;
   previousBest = null;
   jukebox.newRun();
   resume();
@@ -101,11 +110,11 @@ const restart = () => {
 };
 function finishChallenge(s: GameState, status: 'complete' | 'failed'): void {
   const challenge = s.challenge!;
+  records = loadObject(RUN_RECORDS_KEY, records);
   const key = routeKey(route(s));
   previousBest = records[key]?.best ?? null;
   isBest = status === 'complete' && !challenge.invalid && (!previousBest || challenge.timeMs < previousBest.ms);
-  recordRun(records, { ...route(s), status, valid: !challenge.invalid, ms: challenge.timeMs, splits: challenge.splits.map((split) => split.timeMs) });
-  save();
+  if (recordRun(records, { ...route(s), status, valid: !challenge.invalid, ms: challenge.timeMs, splits: challenge.splits.map((split) => split.timeMs) })) persist(RUN_RECORDS_KEY, records);
 }
 function abandonChallenge(): void {
   if (state?.challenge?.status === 'running') finishChallenge(state, 'failed');
@@ -186,6 +195,12 @@ function items(): Item[] {
       back,
     ];
   }
+  if (page === 'records') return [
+    { label: `PAGE ${recordPage + 1}/${Math.max(1, Math.ceil(Object.keys(records).length / 4))}`, adjust: (d) => {
+      recordPage = Math.max(0, Math.min(Math.ceil(Object.keys(records).length / 4) - 1, recordPage + d));
+    } },
+    back,
+  ];
   if (page === 'speedrun') return [
     { label: CHALLENGES[category].label, adjust: (d) => {
       category = CHALLENGE_ORDER[(CHALLENGE_ORDER.indexOf(category) + d + CHALLENGE_ORDER.length) % CHALLENGE_ORDER.length];
@@ -211,7 +226,7 @@ function items(): Item[] {
   return [
     { label: 'PLAY', act: newRun },
     { label: 'SPEEDRUN', act: () => open('speedrun') },
-    { label: 'RECORDS', act: () => open('records') },
+    { label: 'RECORDS', act: () => { records = loadObject(RUN_RECORDS_KEY, records); recordPage = 0; open('records'); } },
     { label: `MODE: ${MODES[settings.mode].label}`, adjust: (d) => {
       const n = MODE_ORDER.length;
       settings.mode = MODE_ORDER[(MODE_ORDER.indexOf(settings.mode) + d + n) % n];
@@ -229,8 +244,10 @@ function items(): Item[] {
 
 const PAGES: Record<Exclude<Page, 'main' | 'knives' | 'music'>, () => [string, string[]]> = {
   speedrun: () => ['SPEEDRUN', [CHALLENGES[category].blurb, `SEED ${courseSeed()} / ${MODES[settings.mode].label}`, 'F2 quick restart']],
-  records: () => ['RECORDS', Object.values(records).slice(-8).reverse().map(({ route, best: pb, attempts, failures }) =>
-    `${route.category.toUpperCase()} ${route.mode.toUpperCase()} ${route.seed} ${pb ? formatRunTime(pb.ms) : '--'} (${attempts - failures}/${attempts})`)],
+  records: () => ['RECORDS', Object.values(records).reverse().slice(recordPage * 4, recordPage * 4 + 4).flatMap(({ route, best: pb, attempts, failures }) => [
+    `${route.category.toUpperCase()} / ${route.mode.toUpperCase()} / V${route.version}`,
+    `${route.seed} ${pb ? formatRunTime(pb.ms) : '--'} (${attempts - failures}/${attempts})`,
+  ])],
   seed: () => ['CUSTOM SEED', ['same seed = same map. type or paste one.', 'letters, numbers and dashes. empty = random', '', `> ${settings.seed}_`]],
   settings: () => ['SETTINGS', ['up / down to pick, left / right to change']],
   controls: () => ['CONTROLS', [
@@ -310,7 +327,12 @@ addEventListener('keydown', (e) => {
   unlockAudio();
   if (e.code === 'KeyM' && !e.repeat && page !== 'seed') return toggleMute();
   if (e.code === 'F2' && !e.repeat && state?.challenge) return restart();
-  if (mode !== 'play') return menuKey(e);
+  if (mode !== 'play') {
+    menuKey(e);
+    if (e.code === 'Space' && state?.challenge?.status === 'ready') blockStartJump = true;
+    return;
+  }
+  if (e.code === 'Space' && blockStartJump) return;
   if (e.code === 'Escape' || e.code === 'KeyP') return pause();
   if (state?.sandbox && !e.repeat) {
     if (e.code === 'Tab') return pause();
@@ -328,7 +350,10 @@ addEventListener('keydown', (e) => {
   else if (/^(Digit|Numpad)[1-4]$/.test(e.code)) digit = Number(e.code.slice(-1));
   else if (import.meta.env.DEV && e.code === 'F9') activatePower(state!, 'dangerous'); // debug only
 });
-addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('keyup', (e) => {
+  keys.delete(e.code);
+  if (e.code === 'Space') blockStartJump = false;
+});
 addEventListener('paste', (e) => {
   if (mode === 'menu' && page === 'seed') settings.seed = normalizeSeed(e.clipboardData?.getData('text') ?? '');
 });
@@ -428,10 +453,15 @@ function readInput(dt: number): Input {
 let last = performance.now();
 function tick(now: number): void {
   requestAnimationFrame(tick);
-  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)), t = now / 1000;
+  const elapsed = Math.max(0, (now - last) / 1000);
+  const dt = Math.min(0.05, elapsed), t = now / 1000;
   last = now;
 
   if (state && (mode === 'play' || mode === 'dead')) {
+    if (state.challenge?.status === 'running') {
+      lostCourseTime += elapsed - dt;
+      if (lostCourseTime > 0.1) invalidate(state, 'TOO MUCH SIMULATION TIME LOST');
+    }
     const input = readInput(dt);
     if (state.sandbox) {
       for (const step of sandboxSteps(state.sandbox, input, dt)) update(state, step.input, step.dt);
@@ -445,7 +475,14 @@ function tick(now: number): void {
       if (state.challenge) finishChallenge(state, state.challenge.status === 'complete' ? 'complete' : 'failed');
       else {
         isBest = isSurvivalBest(state, best[state.mode] ?? 0);
-        if (isBest) { best[state.mode] = state.score; save(); }
+        if (isBest) {
+          best = loadObject('perish-best-modes', best);
+          isBest = state.score > (best[state.mode] ?? 0);
+          if (isBest) {
+            best[state.mode] = state.score;
+            persist('perish-best-modes', best);
+          }
+        }
       }
       document.exitPointerLock(); // cursor back for the buttons
     }
@@ -474,7 +511,7 @@ function tick(now: number): void {
     ], items(), selected, true);
   } else if (state?.challenge) {
     const c = state.challenge;
-    const delta = previousBest ? c.timeMs - previousBest.ms : null;
+    const delta = c.status === 'complete' && previousBest ? c.timeMs - previousBest.ms : null;
     buttons = drawPage(g, t, calm, c.status === 'complete' ? 'COURSE COMPLETE' : 'ATTEMPT FAILED', [
       `${CHALLENGES[c.kind].label}  ${formatRunTime(c.timeMs)}  SEED ${state.map.seed}`,
       c.invalid ? `UNRANKED: ${c.invalid}` : isBest ? 'NEW PERSONAL BEST' : delta === null ? '' : `PB DELTA ${delta >= 0 ? '+' : '-'}${formatRunTime(Math.abs(delta))}`,

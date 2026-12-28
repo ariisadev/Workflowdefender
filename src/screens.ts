@@ -102,11 +102,11 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
     const direction = !target ? '' : Math.abs(turn) < 0.25 ? ' ^' : turn < 0 ? ' <' : ' >';
     const progress = run.exit?.open ? 'EXIT OPEN' : `${run.progress}/${run.target}`;
     const label = run.status === 'ready' ? 'MOVE OR FIRE TO START' : `${progress}${direction}`;
-    text(g, `${CHALLENGES[run.kind].label} ${formatRunTime(run.timeMs)}`, W / 2, 103, 1, '#ffe14d', 'center');
-    text(g, run.invalid ? 'UNRANKED' : label, W / 2, 115, 1, '#fff', 'center');
+    text(g, `${CHALLENGES[run.kind].label} ${formatRunTime(run.timeMs)}`, W / 2, s.approval ? H - 90 : 103, 1, '#ffe14d', 'center');
+    text(g, run.invalid ? 'UNRANKED' : label, W / 2, s.approval ? H - 78 : 115, 1, '#fff', 'center');
   } else if (s.event) {
-    text(g, `${s.event.label} ${Math.ceil(s.event.left)}S`, W / 2, 103, 1, '#ffe14d', 'center');
-    text(g, s.event.hint, W / 2, 115, 1, '#fff', 'center');
+    text(g, `${s.event.label} ${Math.ceil(s.event.left)}S`, W / 2, s.approval ? H - 90 : 103, 1, '#ffe14d', 'center');
+    text(g, s.event.hint, W / 2, s.approval ? H - 78 : 115, 1, '#fff', 'center');
   }
   drawBossBar(g, s);
   drawAmmo(g, s);
@@ -327,7 +327,7 @@ export function drawMenu(g: Ctx, t: number, calm: boolean, items: Item[], select
   text(g, 'User-chan, these subagents are disturbing', c, y + 56, 1, '#fff', 'center');
   text(g, 'your workflow.', c, y + 68, 1, '#fff', 'center');
   text(g, 'MAKE THEM PERISH!', c, y + 84, 2, 'rainbow', 'center', hue + 100);
-  const buttons = drawItems(g, items, selected, y + 110, hue, 12);
+  const buttons = drawItems(g, items, selected, y + 114, hue, 12);
   footer.forEach((l, i) => text(g, l, c, y + 245 + i * 11, 1, i ? '#ffe14d' : '#a8a0c0', 'center'));
   return buttons;
 }
