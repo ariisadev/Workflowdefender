@@ -347,7 +347,7 @@ function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch:
 /** One swing at the nearest subagent in front, within reach and not behind a wall. */
 function stab(s: GameState, h: Hidden): void {
   const p = s.player;
-  s.shotCooldown = KNIFE.delay * (hasPower(s, 'fastmode') ? 0.55 : 1);
+  s.shotCooldown = KNIFE.delay * (hasPower(s, 'dangerous') ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1);
   s.recoil = KNIFE.kick;
   s.sfx.push('swing');
   const dist = (e: Enemy) => Math.hypot(e.x - p.x, e.y - p.y) - ENEMIES[e.kind].radius;
