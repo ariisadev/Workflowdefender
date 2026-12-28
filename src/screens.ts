@@ -1,11 +1,11 @@
 import type { GameState, PowerKind } from './types.ts';
-import { HYPER_SPEED, MODES, MOVE, WEAPONS } from './config.ts';
+import { ENEMIES, HYPER_SPEED, MODES, MOVE, WEAPONS } from './config.ts';
 import { useTarget } from './game.ts';
 import { hasAmmo, SLOT, SLOT_KEYS } from './inventory.ts';
 import { KNIFE_MODELS, KNIFE_SKINS, loadout } from './knives.ts';
 import { hsl, neonBox, rainbow, text, textWidth, wrap } from './text.ts';
 import { DANGER_TIME } from './game.ts';
-import { sprite } from './sprites.ts';
+import { isCustom, sprite } from './sprites.ts';
 
 type Ctx = CanvasRenderingContext2D;
 /** Clickable area; `id` is a menu row, or the answer number of an approval prompt. */
@@ -53,7 +53,10 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
   let y = 32;
   if (stage !== 'SPD') {
     neonBox(g, W - 103, y, 96, 58, stage === 'HYPER' ? 'rainbow' : 18, hue, '#05020cd0');
-    burst(g, W - 55, y + 24, 19, s.time * (s.reduced ? 0.5 : 2), stage === 'HYPER' && !s.reduced ? hue : null);
+    if (isCustom('acceleration-logo')) {
+      const img = sprite('acceleration-logo'), k = Math.min(90 / img.width, 40 / img.height);
+      g.drawImage(img, W - 55 - (img.width * k) / 2, y + 24 - (img.height * k) / 2, img.width * k, img.height * k);
+    } else burst(g, W - 55, y + 24, 19, s.time * (s.reduced ? 0.5 : 2), stage === 'HYPER' && !s.reduced ? hue : null);
     text(g, stage === 'HYPER' ? 'HYPER MODE!!' : 'ACCELERATING', W - 54, y + 47, 1, '#fff', 'center');
     y += 62;
   }
@@ -89,6 +92,7 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
     g.globalAlpha = 1;
   }
 
+  drawBossBar(g, s);
   drawAmmo(g, s);
   const danger = s.powers.find((p) => p.kind === 'dangerous');
   if (danger) {
@@ -125,6 +129,22 @@ export function drawHud(g: Ctx, s: GameState, touch = false): Button[] {
     });
   }
   return buttons;
+}
+
+// Highest HP seen per boss is its maximum, so enemies need no extra field.
+/** Top centre, between the banner and the prompts. */
+function drawBossBar(g: Ctx, s: GameState): void {
+  const boss = s.enemies.find((e) => e.kind === 'jonkler');
+  if (!boss) return;
+  const max = ENEMIES.jonkler.hp * MODES[s.mode].enemyHp;
+  const W = g.canvas.width, w = Math.max(96, Math.min(220, W - 240)), x = Math.round((W - w) / 2);
+  text(g, 'THE JONKLER', W / 2, 53, 1, '#7dff6b', 'center');
+  g.fillStyle = '#000c';
+  g.fillRect(x - 2, 61, w + 4, 8);
+  g.fillStyle = '#54188a';
+  g.fillRect(x, 63, w, 4);
+  g.fillStyle = '#3ddc4a';
+  g.fillRect(x, 63, Math.ceil(w * Math.max(0, boss.hp / max)), 4);
 }
 
 function drawUse(g: Ctx, s: GameState, hue: number): Button[] {

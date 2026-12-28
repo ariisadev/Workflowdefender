@@ -13,7 +13,15 @@ Recommended: 64x96 up to 256x384 px (about 2:3).
 | `haiku-close.png`, `sonnet-close.png`, `opus-close.png` | optional: surprised, when very close, hit or about to attack |
 | `haiku-enraged.png`, `sonnet-enraged.png`, `opus-enraged.png` | optional: after you ignored their prompt. Without it, your normal picture is tinted red |
 
+| `jonkler.png` | the Jonkler miniboss |
+| `jonkler-close.png` | optional: the Jonkler up close, hit or attacking |
+
 Aim for the same proportions in all versions of one subagent. World height is `ENEMIES[kind].height` in `../config.ts`.
+
+## HUD
+| File | Shown |
+|---|---|
+| `acceleration-logo.png` (or `.webp`, `.gif`, first frame) | replaces the starburst in the ACCELERATING / HYPER panel. Transparent background; fitted into 90x40 game pixels, aspect ratio kept |
 
 ## Weapons
 Side view with the **muzzle pointing left**, muzzle tip near the top-left corner, transparent background.

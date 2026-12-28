@@ -1,5 +1,5 @@
 // Every balancing number lives here. Units: map cells, seconds, radians.
-import type { EnemyKind, FirearmKind, ModeKind } from './types.ts';
+import type { EnemyKind, FirearmKind, ModeKind, PickupKind } from './types.ts';
 
 export const WALL_HEIGHT = 1.6;
 
@@ -124,6 +124,31 @@ export const ENEMIES: Record<EnemyKind, EnemyStats> = {
   haiku: { hp: 24, speed: 3.6, damage: 8, radius: 0.22, height: 0.62, value: 100, hue: 170 },
   sonnet: { hp: 55, speed: 2.7, damage: 12, radius: 0.28, height: 0.8, value: 180, hue: 270 },
   opus: { hp: 170, speed: 1.9, damage: 26, radius: 0.36, height: 1.05, value: 500, hue: 25 },
+  jonkler: { hp: 650, speed: 4.2, damage: 35, radius: 0.36, height: 1.05, value: 5000, hue: 120 },
+};
+
+/** The rare miniboss. Health, speed, damage and score are in ENEMIES; MODES scales them as for everyone. */
+export const JONKLER = {
+  /** Ordinary kills before the first one, then a random number between each. */
+  firstKills: 25, killsBetween: [25, 45] as const,
+  /** Seconds before his first attack, then between attacks (divided by aggression). */
+  firstAttack: 2, attackEvery: [1.2, 2.4] as const,
+  /** Warnings and openings in real seconds: no mode ever shortens them. */
+  windup: { lunge: 0.6, volley: 0.75, summon: 1.1 },
+  recover: { lunge: 0.9, volley: 0.45, summon: 0.6 },
+  /** A flat dash of speed x time cells at where the player stood when it began. */
+  lunge: { speed: 13, time: 0.45, range: 5.5, reach: 0.1 },
+  /** gap: radians between shots. */
+  volley: { shots: 5, gap: 0.2, speed: 7, damage: 12, range: [2.5, 12] as const },
+  burst: { speed: 1.9, time: 0.35 },
+  /** Preferred distance from the player, and seconds between changes of direction. */
+  ring: [2.8, 5.2] as const, turnEvery: [0.3, 1] as const,
+  fakeEvery: [7, 12] as const,
+  /** Share of weapon knockback he feels. */
+  knockback: 0.15,
+  drops: ['tokens', 'tokens', 'ammo', 'ammo'] as readonly PickupKind[],
+  /** Legendary chance, times the mode's supplies. Ordinary kills: COMBAT.dropDangerous. */
+  dropDangerous: 0.15,
 };
 
 export const RAGE = { speed: 1.45, hp: 1.6, damage: 1.5, /** Permanent, per ignored prompt. */ perIgnored: 0.05 };

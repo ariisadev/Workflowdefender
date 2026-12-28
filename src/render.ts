@@ -2,6 +2,7 @@ import { floorTexel, hazardThings } from './hazards.ts';
 import type { Enemy, GameState, WeaponKind } from './types.ts';
 import { drawKnife } from './knifeArt.ts';
 import { loadout } from './knives.ts';
+import { FAKE_LABEL } from './jonkler.ts';
 import { castRay } from './map.ts';
 import { isCustom, sprite, type SpriteName } from './sprites.ts';
 import { ENEMIES, HYPER_SPEED, KNIFE, WALL_HEIGHT } from './config.ts';
@@ -74,6 +75,28 @@ export function resizeRenderer(w: number, h: number): void {
 const env = { last: 0, phase: 0, fast: 0, combo: 0, slide: 0 };
 
 const frac = (v: number) => v - Math.floor(v);
+
+const INTRO_TIME = 4;
+const arrived = new WeakMap<Enemy, number>();
+
+/** Washes the world green and purple for a few seconds after a Jonkler shows up. Fades, never flashes. */
+function introTint(g: Ctx, s: GameState): void {
+  const boss = s.enemies.find((e) => e.kind === 'jonkler');
+  if (!boss) return;
+  if (!arrived.has(boss)) arrived.set(boss, s.time);
+  const age = s.time - arrived.get(boss)!;
+  if (age >= INTRO_TIME) return;
+  const W = g.canvas.width, H = g.canvas.height;
+  const wash = g.createLinearGradient(0, 0, W, H);
+  wash.addColorStop(0, '#20e040');
+  wash.addColorStop(1, '#9020e0');
+  g.globalCompositeOperation = 'color';
+  g.globalAlpha = Math.min(1, age * 3, INTRO_TIME - age) * (s.reduced ? 0.4 : 0.75);
+  g.fillStyle = wash;
+  g.fillRect(0, 0, W, H);
+  g.globalAlpha = 1;
+  g.globalCompositeOperation = 'source-over';
+}
 
 export function renderWorld(g: Ctx, s: GameState): void {
   const W = frame.width, H = frame.height, p = s.player;
@@ -182,6 +205,7 @@ export function renderWorld(g: Ctx, s: GameState): void {
     }
   }
   g.putImageData(frame, 0, 0);
+  introTint(g, s);
 
   // Things in the world, far to near
   const project = (x: number, y: number) => {
@@ -315,8 +339,9 @@ export function renderWorld(g: Ctx, s: GameState): void {
     const right = y < 135 && W > 420 ? W - 106 : W - 2;
     const x = Math.max(2, Math.min(right - w, sx - w / 2));
     g.globalAlpha = Math.min(1, e.lineTime * 2) * (depth > 7 ? 0.55 : 1);
-    neonBox(g, x, y, w, 16, e.hue);
-    text(g, e.line, x + 5, y + 5, 1, '#fff', 'left', 0, false);
+    const fake = e.line.startsWith(FAKE_LABEL); // green on purple: never looks like a real prompt
+    neonBox(g, x, y, w, 16, fake ? 110 : e.hue, 0, fake ? '#2a0650f0' : undefined);
+    text(g, e.line, x + 5, y + 5, 1, fake ? '#7dff6b' : '#fff', 'left', 0, false);
   }
   for (const o of s.popups) {
     const { depth, sx } = project(o.x, o.y);

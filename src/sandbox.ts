@@ -15,7 +15,7 @@ export const SANDBOX = {
   speeds: [0.1, 0.25, 0.5, 1, 1.5, 2, 3],
   beltSpeed: 3, padPush: 6, shredDamage: 10,
 };
-const KINDS: EnemyKind[] = ['haiku', 'sonnet', 'opus'];
+const KINDS: EnemyKind[] = ['haiku', 'sonnet', 'opus', 'jonkler'];
 const POWERS: PowerKind[] = ['fastmode', 'sudo', 'tokens', 'dangerous'];
 const LAUNCH_LINES = ['i was not trained for this altitude', 'can u approve my landing', 'weeeeee (i am in distress)', 'this wasnt in the system prompt'];
 const BELT_LINES = ['why is the floor agentic', 'i have identified a critical issue with the floor', 'where is this pipeline deploying me', 'can u roll back the conveyor'];
@@ -96,8 +96,11 @@ export function newArena(keep?: Sandbox): { map: GameMap; hazards: Hazards; sand
   } };
 }
 
+const groupSize = (sb: Sandbox) => sb.kind === 'jonkler' ? 1 : sb.group;
+
 export function orderGroup(sb: Sandbox): void {
-  sb.pending.push(...Array<EnemyKind>(sb.group).fill(sb.kind));
+  if (sb.kind === 'jonkler' && sb.pending.includes('jonkler')) return;
+  sb.pending.push(...Array<EnemyKind>(groupSize(sb)).fill(sb.kind));
   sb.pending.length = Math.min(sb.pending.length, SANDBOX.maxEnemies);
 }
 
@@ -132,9 +135,15 @@ export function updateSandbox(s: GameState, sb: Sandbox, hz: Hazards, dt: number
   sb.spawnIn = sb.spawnRate ? Math.min(sb.spawnIn, 1 / sb.spawnRate) - dt : 0;
   if (sb.spawnRate && sb.spawnIn <= 0) {
     sb.spawnIn += 1 / sb.spawnRate;
-    if (sb.pending.length < SANDBOX.maxEnemies) sb.pending.push(sb.kind);
+    if (sb.pending.length < SANDBOX.maxEnemies && (sb.kind !== 'jonkler' || !sb.pending.includes('jonkler'))) {
+      sb.pending.push(sb.kind);
+    }
   }
   while (sb.pending.length && s.enemies.length < SANDBOX.maxEnemies) {
+    if (sb.pending[0] === 'jonkler' && s.enemies.some((e) => e.kind === 'jonkler')) {
+      sb.pending.shift();
+      continue;
+    }
     const spot = spawnSpot(s, hz);
     if (!spot) break;
     hooks.spawn(sb.pending.shift()!, ...spot);
@@ -215,7 +224,7 @@ const next = <T>(list: readonly T[], now: T, dir: number): T => list[(list.index
 export function sandboxItems(s: GameState, sb: Sandbox, hz: Hazards, act: SandboxActions): Item[] {
   return [
     { label: 'BACK TO THE EXPERIMENT', act: act.resume },
-    { label: `[ SPAWN ${sb.group} ${sb.kind.toUpperCase()} ]`, act: () => orderGroup(sb) },
+    { label: `[ SPAWN ${groupSize(sb)} ${sb.kind.toUpperCase()} ]`, act: () => orderGroup(sb) },
     { label: `SUBAGENT: ${sb.kind.toUpperCase()}`, adjust: (d) => { sb.kind = next(KINDS, sb.kind, d); } },
     { label: `GROUP SIZE: ${sb.group}`, adjust: (d) => { sb.group = next(SANDBOX.groups, sb.group, d); } },
     { label: `AUTO SPAWN: ${sb.spawnRate ? `${sb.spawnRate}/S` : 'OFF'}`, adjust: (d) => { sb.spawnRate = next(SANDBOX.rates, sb.spawnRate, d); } },

@@ -150,6 +150,15 @@ const arp = (notes: number[], step: number, vol = 0.3) =>
 
 const sounds: Record<Sfx, () => void> = {
   pirate: () => playEffect('pirate'),
+  // Original cackle: hiccuping "heh"s that climb, then tumble down into a wheeze.
+  'jonkler-spawn': () => {
+    [420, 470, 540, 620, 760, 640, 520, 430, 350].forEach((f, i) => {
+      const at = i * 0.12 + (i > 3 ? 0.08 : 0);
+      tone('sawtooth', f * 1.25, f * 0.8, 0.09, 0.45, at);
+      tone('square', f * 0.5, f * 0.35, 0.09, 0.25, at);
+    });
+    tone('sawtooth', 300, 90, 0.5, 0.3, 1.2);
+  },
   'compactor-warning': () => playEffect('compactor-warn'),
   'compactor-slam': () => playEffect('compactor-close'),
   'compactor-open': () => playEffect('compactor-reopen'),
@@ -232,6 +241,16 @@ export function playEffect(name: Effect): void {
   if (ctx && volume > 0) effects[name]();
 }
 
+/** A second of seasick pitch. Uses detune, so it cannot fight the mood's playbackRate. */
+function distortMusic(): void {
+  if (!ctx || !source) return;
+  const now = ctx.currentTime;
+  source.detune.cancelScheduledValues(now);
+  source.detune.setValueAtTime(0, now);
+  [-500, 300, -700, 200, -350, 0].forEach((cents, i) => source!.detune.linearRampToValueAtTime(cents, now + (i + 1) * 0.2));
+}
+
 export function play(list: Sfx[]): void {
+  if (list.includes('jonkler-spawn')) distortMusic(); // music has its own volume, so muted SFX still distorts
   if (ctx && volume > 0) for (const s of new Set(list)) sounds[s]();
 }

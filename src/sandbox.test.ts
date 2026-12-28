@@ -128,7 +128,7 @@ test('the panel drives the arena, and a reset keeps settings but not statistics'
     reset: () => { calls.push('reset'); }, quit: () => { calls.push('quit'); },
   };
   const row = (name: string) => sandboxItems(s, sb, hz, act).find((i) => i.label.includes(name))!;
-  row('SUBAGENT:').adjust!(-1);
+  row('SUBAGENT:').adjust!(-2);
   row('GROUP SIZE').adjust!(1);
   row('AGGRESSION').adjust!(1);
   row('POWER-UP:').adjust!(-1);
@@ -158,4 +158,20 @@ test('sandbox scores cannot become survival records', () => {
   s.score = 800;
   assert.equal(isSurvivalBest(s, 100), false);
   assert.equal(isSurvivalBest({ sandbox: null, score: 800 }, 100), true);
+});
+
+test('sandbox groups and auto-spawn keep only one living Jonkler', () => {
+  const { s, sb, tick } = arena();
+  sb.kind = 'jonkler';
+  sb.group = 10;
+  sb.spawnRate = 4;
+  orderGroup(sb);
+  orderGroup(sb);
+  tick(1);
+  assert.deepEqual(s.enemies.map((enemy) => enemy.kind), ['jonkler']);
+  assert.equal(sb.stats.spawned, 1);
+  s.enemies.length = 0;
+  tick(1);
+  assert.equal(s.enemies.length, 1);
+  assert.equal(sb.stats.spawned, 2);
 });

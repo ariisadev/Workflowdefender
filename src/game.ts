@@ -1,5 +1,8 @@
 import { PIRATE_DIALOGUE_SECONDS, PIRATE_DROP_CHANCE } from './pirate.ts';
 import { unlockPirateGold } from './knives.ts';
+import {
+  calmJonkler, JONKLER_DEATH, JONKLER_INTRO, JONKLER_LINES, JONKLER_SPAWN, jonklerLoot, newJonkler, nextJonkler, updateJonkler, type Jonkler,
+} from './jonkler.ts';
 import { lowAt, newHazards, rayHazard, updateHazards, type HazardHooks } from './hazards.ts';
 import { newArena, refill, updateSandbox, wander, type Sandbox } from './sandbox.ts';
 // Pure simulation: no DOM, audio or rendering. Sounds are queued as names in s.sfx.
@@ -7,7 +10,7 @@ import type {
   Ammo, Enemy, EnemyKind, FirearmKind, GameMap, GameState, HeldKind, Input, ModeKind, Pickup, PickupKind, PowerKind, Shot,
 } from './types.ts';
 import {
-  ACCURACY, COMBAT, ENEMIES, INSPECT_TIME, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, USE_REACH, WALL_HEIGHT,
+  ACCURACY, COMBAT, ENEMIES, INSPECT_TIME, JONKLER, KNIFE, MODES, MOVE, RAGE, RAISE_TIME, SHOT_HEIGHT, USE_REACH, WALL_HEIGHT,
   WEAPONS, WEAPON_ORDER,
 } from './config.ts';
 import { ammoKind, hasAmmo, heldList, isFirearm, selectable, SLOT, SLOT_KEYS } from './inventory.ts';
@@ -59,6 +62,8 @@ interface Brain {
   kx: number; ky: number;
   /** Seconds until a leap, shot or summon is allowed. */
   special: number;
+  /** Set on the Jonkler only; he uses this instead of `attack` and `special`. */
+  boss?: Jonkler;
 }
 
 interface Hidden {
@@ -72,6 +77,8 @@ interface Hidden {
   eventIn: number;
   chatIn: number;
   pirateUntil: number;
+  /** Ordinary kills until the Jonkler is due. */
+  jonklerIn: number;
   nextId: number;
   recent: string[];
   /** MAXIMUM PRODUCTIVITY has been announced this game. */
@@ -118,7 +125,7 @@ export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean; 
   s.pickups = map.items.slice(0, sites).map((item) => ({ ...item, age: 0, fixed: true }));
   hidden.set(s, {
     flow: new Int32Array(map.w * map.h), cell: -1, cut: new Int32Array(map.w * map.h), cutCell: -1,
-    freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, pirateUntil: 0, nextId: 1, recent: [], maxed: false,
+    freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, pirateUntil: 0, jonklerIn: JONKLER.firstKills, nextId: 1, recent: [], maxed: false,
     prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
     respawns: [], brains: new WeakMap(),
   });
@@ -142,9 +149,9 @@ function burst(s: GameState, x: number, y: number, z: number, count: number, hue
   if (s.particles.length > MAX_PARTICLES) s.particles.splice(0, s.particles.length - MAX_PARTICLES);
 }
 
-/** False if the power-up warning (the only banner with a sub) still owns the screen. */
+/** False if the power-up warning (the only banner with a sub) or a held banner still owns the screen. */
 function announce(s: GameState, text: string): boolean {
-  if (s.banner?.sub && s.banner.age < 2) return false;
+  if ((s.banner?.sub || s.banner?.hold) && s.banner.age < 2) return false;
   s.banner = { text, age: 0 };
   return true;
 }
@@ -152,7 +159,7 @@ function announce(s: GameState, text: string): boolean {
 const bubbles = (s: GameState) => s.enemies.filter((e) => e.lineTime > 0).length;
 
 function speak(s: GameState, h: Hidden, e: Enemy): void {
-  const lines = hasPower(s, 'dangerous') ? PANIC_LINES : s.time < h.pirateUntil ? PIRATE_DIALOGUE : DIALOGUE;
+  const lines = e.kind === 'jonkler' ? JONKLER_LINES : hasPower(s, 'dangerous') ? PANIC_LINES : s.time < h.pirateUntil ? PIRATE_DIALOGUE : DIALOGUE;
   let line = pick(lines);
   for (let i = 0; i < 10 && h.recent.includes(line); i++) line = pick(lines);
   h.recent.push(line);
@@ -162,18 +169,26 @@ function speak(s: GameState, h: Hidden, e: Enemy): void {
 
 // ---------- spawning ----------
 
+const findJonkler = (s: GameState) => s.enemies.find((e) => e.kind === 'jonkler');
+
 function addEnemy(s: GameState, h: Hidden, kind: EnemyKind, x: number, y: number): void {
+  if (kind === 'jonkler' && findJonkler(s)) return; // one at a time, whoever asks
   const hue = (ENEMIES[kind].hue + between(-25, 25) + 360) % 360;
   const e: Enemy = {
     id: h.nextId++, kind, x, y, z: 0, hp: ENEMIES[kind].hp * MODES[s.mode].enemyHp,
     line: '', lineTime: 0, hue, hurt: 0, cooldown: 0, windup: 0, enraged: false, stunned: 0,
   };
   s.enemies.push(e);
+  if (kind === 'jonkler') {
+    s.banner = { text: JONKLER_SPAWN, age: 0, hold: true };
+    s.sfx.push('jonkler-spawn');
+    return say(s, e, JONKLER_INTRO);
+  }
   if (bubbles(s) < MAX_BUBBLES && Math.random() < 0.4) speak(s, h, e);
 }
 
 /** Reachable, far away, and not in plain sight nearby. */
-function spawn(s: GameState, h: Hidden): void {
+function spawn(s: GameState, h: Hidden, kind?: EnemyKind): void {
   const { map, player: p } = s;
   const cells: [number, number, number][] = [];
   h.flow.forEach((d, i) => {
@@ -187,7 +202,7 @@ function spawn(s: GameState, h: Hidden): void {
     const roll = Math.random();
     const opus = Math.min(0.2, 0.05 * (s.level - 1));
     const sonnet = Math.min(0.4, 0.22 + 0.04 * (s.level - 1));
-    addEnemy(s, h, roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku', x, y);
+    addEnemy(s, h, kind ?? (roll < opus ? 'opus' : roll < opus + sonnet ? 'sonnet' : 'haiku'), x, y);
     return;
   }
 }
@@ -196,6 +211,10 @@ const aliveCap = (s: GameState) => Math.min(COMBAT.aliveMax,
   Math.round((COMBAT.aliveStart + COMBAT.alivePerLevel * (s.level - 1)) * MODES[s.mode].spawn));
 
 function director(s: GameState, h: Hidden, dt: number): void {
+  if (h.jonklerIn <= 0 && s.enemies.length < HARD_CAP) {
+    spawn(s, h, 'jonkler'); // finds no spot now and then: tried again next frame
+    if (findJonkler(s)) h.jonklerIn = nextJonkler();
+  }
   if ((h.spawnIn -= dt) > 0) return;
   const spawnRate = MODES[s.mode].spawn;
   let wanted = s.time < 1 ? 2 : 1;
@@ -219,7 +238,12 @@ function director(s: GameState, h: Hidden, dt: number): void {
 function dropLoot(s: GameState, e: Enemy): void {
   const supplies = MODES[s.mode].supplies;
   const drop = (kind: PickupKind) => s.pickups.push({ kind, x: e.x, y: e.y, age: 0, fixed: false });
+  if (e.kind === 'jonkler') jonklerLoot(s).forEach((kind, i, all) => { // a small circle, inside where he stood
+    const a = (i / all.length) * Math.PI * 2;
+    s.pickups.push({ kind, x: e.x + Math.cos(a) * 0.3, y: e.y + Math.sin(a) * 0.3, age: 0, fixed: false });
+  });
   if (!s.sandbox && Math.random() < PIRATE_DROP_CHANCE) drop('pirate');
+  else if (e.kind === 'jonkler') return; // ordinary loot is for ordinary subagents
   else if (s.level >= 2 && Math.random() < COMBAT.dropDangerous) drop('dangerous');
   else if (e.kind === 'opus' && Math.random() < COMBAT.dropWeapon * supplies) drop(pick(WEAPON_ORDER.slice(1)));
   else if (Math.random() < COMBAT.dropPower * supplies) {
@@ -238,6 +262,9 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
   const points = Math.round(ENEMIES[e.kind].value * m * (danger ? DANGER_SCORE : 1) * MODES[s.mode].score);
   s.score += points;
   s.kills++;
+  // The count to the next Jonkler starts once the last one is gone.
+  if (e.kind === 'jonkler') s.banner = { text: JONKLER_DEATH, age: 0, hold: true };
+  else if (!findJonkler(s)) h.jonklerIn--;
   if (stepped) {
     const fixed = m === MAX_MULTIPLIER && h.maxed ? undefined : COMBO_BANNERS[m];
     if (announce(s, `${m}X ${fixed ?? pick(COMBO_LINES)}`) && m === MAX_MULTIPLIER) h.maxed = true;
@@ -260,6 +287,9 @@ function purge(s: GameState, h: Hidden, e: Enemy, melee = false): void {
 }
 
 // ---------- weapons ----------
+
+/** Share of a weapon's knockback this enemy feels. */
+const push = (e: Enemy) => e.kind === 'jonkler' ? JONKLER.knockback : e.kind === 'opus' ? 1 / 3 : 1;
 
 /** Bring `kind` up, playing its equip animation. */
 function draw(s: GameState, kind: HeldKind): void {
@@ -334,9 +364,9 @@ function fireRay(s: GameState, h: Hidden, kind: FirearmKind, yaw: number, pitch:
     e.hp -= sudo ? 9999 : w.damage * (hasPower(s, 'dangerous') ? 1.65 : 1) * falloff * (head ? w.crit : 1);
     e.hurt = 0.12;
     const b = brain(h, e);
-    const push = w.knockback / (e.kind === 'opus' ? 3 : 1) / Math.sqrt(w.pellets);
-    b.kx += dx * push;
-    b.ky += dy * push;
+    const shove = w.knockback * push(e) / Math.sqrt(w.pellets);
+    b.kx += dx * shove;
+    b.ky += dy * shove;
     const sound = head ? 'crit' : 'hit';
     if (!s.sfx.includes(sound)) s.sfx.push(sound);
     if (e.hp <= 0) purge(s, h, e);
@@ -359,9 +389,9 @@ function stab(s: GameState, h: Hidden): void {
   if (!e) return;
   e.hp -= hasPower(s, 'sudo') ? 9999 : KNIFE.damage;
   e.hurt = 0.12;
-  const b = brain(h, e), push = KNIFE.knockback / (e.kind === 'opus' ? 3 : 1);
-  b.kx += Math.cos(p.angle) * push;
-  b.ky += Math.sin(p.angle) * push;
+  const b = brain(h, e), shove = KNIFE.knockback * push(e);
+  b.kx += Math.cos(p.angle) * shove;
+  b.ky += Math.sin(p.angle) * shove;
   s.sfx.push('stab');
   if (e.hp <= 0) purge(s, h, e, true);
   else burst(s, e.x, e.y, e.z + ENEMIES[e.kind].height / 2, s.reduced ? 3 : 9, e.hue, 20, 1);
@@ -619,6 +649,7 @@ function brain(h: Hidden, e: Enemy): Brain {
   let b = h.brains.get(e);
   if (!b) {
     b = { attack: 'melee', vx: 0, vy: 0, vz: 0, leaping: false, kx: 0, ky: 0, special: between(0.5, 2) };
+    if (e.kind === 'jonkler') b.boss = newJonkler();
     h.brains.set(e, b);
   }
   return b;
@@ -720,11 +751,15 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
     if (e.z <= 0) b.leaping = false;
     return;
   }
-  if (idle) { e.windup = 0; return; }
+  if (idle) {
+    e.windup = 0;
+    if (b.boss) calmJonkler(b.boss);
+    return;
+  }
 
   e.cooldown = Math.max(0, e.cooldown - dt * rate);
   b.special = Math.max(0, b.special - dt * rate);
-  if (e.windup > 0) {
+  if (e.windup > 0 && !b.boss) {
     // Telegraphing: stand still so the player can read it.
     if ((e.windup -= dt * rate) <= 0) {
       e.windup = 0;
@@ -735,11 +770,20 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
 
   const dx = p.x - e.x, dy = p.y - e.y, d = Math.hypot(dx, dy);
   if (s.sandbox && !s.sandbox.hostile) {
+    if (b.boss) { calmJonkler(b.boss); e.windup = 0; }
     const [dx, dy] = wander(e, s.time);
     moveCircle(s.hazards.enemyMap, e, dx * k.speed * dt * 0.4, dy * k.speed * dt * 0.4, k.radius);
     return;
   }
   const sight = clearPath(map, e.x, e.y, p.x, p.y, k.radius);
+  const haste = Math.min(COMBAT.hasteCap, 1 + COMBAT.hastePerLevel * (s.level - 1));
+  const steerSight = sight && clearPath(s.hazards.nav, e.x, e.y, p.x, p.y, k.radius);
+  if (b.boss) return updateJonkler(s, e, b.boss, dt, {
+    rate, speed: k.speed * rate * haste, sight,
+    waypoint: steerSight ? null : downhill(s.hazards.nav, h.flow, e.x, e.y),
+    canSummon: s.enemies.length < aliveCap(s),
+    summon: () => summon(s, h, e), hurtPlayer: () => hurtPlayer(s, e, k.damage),
+  });
   const windUp = (attack: Attack, time: number) => { b.attack = attack; e.windup = time; };
 
   if (d < k.radius + MOVE.radius + 0.2 && e.cooldown <= 0) {
@@ -762,8 +806,7 @@ function moveEnemy(s: GameState, h: Hidden, e: Enemy, dt: number): void {
     return windUp('summon', 1);
   }
 
-  let tx = p.x, ty = p.y, speed = k.speed * rate * Math.min(COMBAT.hasteCap, 1 + COMBAT.hastePerLevel * (s.level - 1));
-  const steerSight = sight && clearPath(s.hazards.nav, e.x, e.y, p.x, p.y, k.radius);
+  let tx = p.x, ty = p.y, speed = k.speed * rate * haste;
   if (e.kind === 'sonnet' && steerSight && d < 7) {
     // Hold mid range: back off when crowded, otherwise circle.
     const side = e.id % 2 ? 1 : -1, out = d < 4 ? -1 : d > 6 ? 0.6 : 0;
@@ -804,7 +847,8 @@ function moveEnemies(s: GameState, h: Hidden, dt: number): void {
     }
     const dx = a.x - p.x, dy = a.y - p.y, d = Math.hypot(dx, dy);
     const touch = ra + MOVE.radius;
-    if (p.z < ENEMIES[a.kind].height && d < touch && d > 1e-6)
+    const under = h.brains.get(a)?.boss?.state === 'lunge'; // a jumped lunge passes below, not stopped by the player
+    if (!under && p.z < ENEMIES[a.kind].height && d < touch && d > 1e-6)
       moveCircle(s.hazards.enemyMap, a, (dx / d) * (touch - d), (dy / d) * (touch - d), ra);
   }
 }

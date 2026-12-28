@@ -8,7 +8,8 @@ import { makeCanvas, text } from './text.ts';
 export type SpriteName =
   | 'subagent-portrait' | 'subagent-normal' | 'subagent-panic' | EnemyKind | `${EnemyKind}-close` | `${EnemyKind}-enraged` | `pickup-${PickupKind}`
   | `weapon-${WeaponKind}` | `weapon-${WeaponKind}-fire` | 'shot'
-  | `knife-${KnifeModel}` | `knife-${KnifeModel}-${KnifeSkin}` | `skin-${KnifeSkin}`;
+  | `knife-${KnifeModel}` | `knife-${KnifeModel}-${KnifeSkin}` | `skin-${KnifeSkin}`
+  | 'acceleration-logo';
 
 const files = import.meta.glob('./sprites/*.{png,webp,gif}', {
   eager: true, query: '?url', import: 'default',
@@ -64,6 +65,32 @@ function drone(shell: string, shade: string, shirt: string, letter: string, mood
   r('#2b2350', 10, 39, 5, 7); r('#2b2350', 17, 39, 5, 7);
   r('#f4f0ff', 9, 45, 6, 3); r('#f4f0ff', 17, 45, 6, 3);
   return outline(c);
+}
+
+/** Placeholder miniboss: a lanky CRT drone with wild green hair, a purple suit and far too much grin. */
+function jonkler(close: boolean, enraged = false) {
+  return draw(36, 52, (r) => {
+    for (const [x, y, h] of [[4, 5, 9], [8, 2, 8], [13, 0, 9], [18, 3, 6], [22, 0, 9], [27, 4, 7]]) r('#3ddc4a', x, y, 5, h);
+    r('#1f8a35', 4, 9, 28, 4);
+    r('#e9e4f5', 6, 11, 24, 17); r('#b8b0d0', 27, 11, 3, 17);
+    const eye = enraged ? '#ff2020' : '#1a0626', lid = close ? 6 : 4;
+    r('#7b2cbf', 9, 13, 6, lid + 1); r('#7b2cbf', 21, 13, 6, lid + 1);
+    r('#fff', 10, 14, 4, lid - 1); r('#fff', 22, 14, 4, lid - 1);
+    r(eye, 11, 15, 2, 2); r(eye, 23, 15, 2, 2);
+    // The grin runs past the edges of the face, and gapes when close.
+    const top = close ? 19 : 21, open = close ? 8 : 4;
+    r('#d0103a', 4, top - 2, 3, 3); r('#d0103a', 29, top - 2, 3, 3);
+    r('#d0103a', 6, top, 24, open + 2); r('#fff', 8, top + 1, 20, open);
+    if (close) r('#1a0626', 9, top + 3, 18, 3);
+    for (let x = 11; x < 27; x += 3) r('#d0103a', x, top + 1, 1, close ? 2 : open);
+    r('#7b2cbf', 8, 31, 20, 13); r('#54188a', 8, 41, 20, 3);
+    r('#e9e4f5', 15, 31, 6, 6); r('#3ddc4a', 17, 32, 2, 9); // shirt and tie
+    const arm = close ? 22 : 33;
+    r('#7b2cbf', 3, arm, 5, 11); r('#7b2cbf', 28, arm, 5, 11);
+    r('#fff', 3, close ? arm - 3 : arm + 11, 5, 3); r('#fff', 28, close ? arm - 3 : arm + 11, 5, 3); // gloves
+    r('#54188a', 11, 44, 5, 6); r('#54188a', 20, 44, 5, 6);
+    r('#1f8a35', 8, 49, 8, 3); r('#1f8a35', 20, 49, 8, 3);
+  });
 }
 
 function pickup(col: string, label: string) {
@@ -190,6 +217,9 @@ export function loadSprites(): void {
     sprites.set(`${kind}-close`, drone(shell, shade, shirt, letter, 'panic'));
     sprites.set(`${kind}-enraged`, drone('#ff5a4a', '#8a1420', '#3a0610', '!', 'rage'));
   }
+  sprites.set('jonkler', jonkler(false));
+  sprites.set('jonkler-close', jonkler(true));
+  sprites.set('jonkler-enraged', jonkler(true, true));
   sprites.set('subagent-portrait', sprite('sonnet'));
   sprites.set('pickup-tokens', pickup('#7dff6b', '+'));
   sprites.set('pickup-fastmode', pickup('#ffe14d', '>'));

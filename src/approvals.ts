@@ -91,7 +91,7 @@ export function updateApprovals(s: GameState, p: Prompts, digit: number, dt: num
   }
   if (suspended || (p.nextIn -= dt) > 0) return;
   const distance = (e: Enemy) => Math.hypot(e.x - s.player.x, e.y - s.player.y);
-  const near = s.enemies.filter((e) => !e.enraged && e.stunned <= 0).sort((a, b) => distance(a) - distance(b));
+  const near = s.enemies.filter((e) => e.kind !== 'jonkler' && !e.enraged && e.stunned <= 0).sort((a, b) => distance(a) - distance(b));
   if (!near.length) return;
   const e = pick(near.slice(0, 3));
   const limit = MODES[s.mode].promptLimit;

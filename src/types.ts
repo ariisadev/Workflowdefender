@@ -3,7 +3,7 @@ import type { Sandbox } from './sandbox.ts';
 // Shared contract. World units are map cells; angles are radians, 0 = +x, y grows "down" the grid.
 // Heights (z) go from 0 (floor) to WALL_HEIGHT (ceiling, see config.ts).
 
-export type EnemyKind = 'haiku' | 'sonnet' | 'opus';
+export type EnemyKind = 'haiku' | 'sonnet' | 'opus' | 'jonkler';
 /** 'dangerous' is the legendary `--dangerously-skip-permissions` pickup. Purely an in-game joke. */
 export type PowerKind = 'fastmode' | 'sudo' | 'tokens' | 'dangerous';
 export type FirearmKind = 'pistol' | 'shotgun' | 'smg' | 'revolver' | 'machinegun';
@@ -19,7 +19,7 @@ export type Sfx = HazardSound | 'pirate'
   | 'jump' | 'land' | 'slide' | 'swing' | 'stab' | 'drop'
   | 'hit' | 'crit' | 'purge' | 'hurt' | 'pickup' | 'ammo' | 'weapon' | 'dangerous'
   | 'enemyshot' | 'enrage' | 'ask' | 'askwarn' | 'answer'
-  | 'event' | 'levelup' | 'death' | 'chatter';
+  | 'jonkler-spawn' | 'event' | 'levelup' | 'death' | 'chatter';
 
 export interface MapItem { kind: PickupKind; x: number; y: number; }
 
@@ -113,7 +113,8 @@ export interface Pickup extends MapItem { age: number; /** Placed by the map: ne
 export interface ActivePower { kind: PowerKind; time: number; }
 /** Lower-left chat log entry, newest first. */
 export interface FeedLine { text: string; hue: number; age: number; }
-export interface Banner { text: string; age: number; /** Smaller second line. */ sub?: string; }
+export interface Banner { text: string; age: number; /** Smaller second line. */ sub?: string;
+  /** Too important for ordinary banners to replace at once. */ hold?: boolean; }
 
 export interface Ammo { mag: number; reserve: number; }
 export interface Reload { /** Seconds left. */ left: number; total: number; }
