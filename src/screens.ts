@@ -1,6 +1,7 @@
 import type { GameState, PowerKind } from './types.ts';
 import { HYPER_SPEED, MODES, WEAPONS, WEAPON_ORDER } from './config.ts';
 import { hsl, neonBox, rainbow, text, textWidth, wrap } from './text.ts';
+import { DANGER_TIME } from './game.ts';
 import { sprite } from './sprites.ts';
 
 type Ctx = CanvasRenderingContext2D;
@@ -78,7 +79,7 @@ export function drawHud(g: Ctx, s: GameState): Button[] {
     g.drawImage(sprite('pickup-dangerous'), x + 3, top + 3, 21, 21);
     text(g, '--dangerously-skip-permissions', x + 28, top + 5, 1, '#ffd400');
     // Hazard-striped countdown
-    const left = Math.round((w - 34) * Math.min(1, danger.time / 10));
+    const left = Math.round((w - 34) * Math.min(1, danger.time / DANGER_TIME));
     for (let i = 0; i < left; i++) {
       g.fillStyle = (i >> 2) % 2 ? '#ff4d00' : '#ffd400';
       g.fillRect(x + 28 + i, top + 17, 1, 5);

@@ -292,14 +292,15 @@ test('dangerous: invulnerable, free ammo, 5x score, prompts frozen, then normal'
   assert.ok(s.surge && s.sfx.includes('dangerous'));
   for (let i = 0; i < 3; i++) s.enemies.push(enemy('opus', 3, 4.5));
   update(s, still, DT);
-  assert.equal(s.popups[0].text, '+2500');
+  assert.equal(s.popups.length, 0);
   run(s, 1);
-  assert.equal(s.enemies.length, 1);
+  assert.equal(s.enemies.length, 4);
   assert.equal(s.player.hp, 100);
   assert.equal(s.approval?.left, 5);
   run(s, 1, fire);
   assert.equal(s.arsenal.pistol!.mag, WEAPONS.pistol.mag);
-  run(s, 10);
+  assert.equal(s.popups[0]?.text, '+2500');
+  run(s, 15);
   assert.equal(s.powers.length, 0);
   assert.ok(s.player.speedMul <= COMBAT.maxSpeedMul);
 });

@@ -35,13 +35,10 @@ const SHOT_Z = 0.3; // low enough to jump over
 
 // The legendary 'dangerous' power-up (a fictional in-game joke).
 export const DANGER_SPEED_MUL = 3;
-const DANGER_TIME = 10;
-const DANGER_SHOT_DELAY = 0.033; // ~30 shots/s whatever the refresh rate
+export const DANGER_TIME = 15;
 const DANGER_RISE = 12;
 const DANGER_FALL = 2; // until back under the normal cap
 const DANGER_SCORE = 5;
-const DANGER_REACH = 2.2;
-const DANGER_CHAIN_DELAY = 0.12;
 
 type Attack = 'melee' | 'leap' | 'shot' | 'summon';
 
@@ -71,7 +68,6 @@ interface Hidden {
   recent: string[];
   /** MAXIMUM PRODUCTIVITY has been announced this game. */
   maxed: boolean;
-  chainIn: number;
   prompts: Prompts;
   wasFiring: boolean;
   press: number;
@@ -113,7 +109,7 @@ export function newGame(opts: { mode: ModeKind; seed: string; reduced: boolean }
   hidden.set(s, {
     flow: new Int32Array(map.w * map.h), cell: -1, cut: new Int32Array(map.w * map.h), cutCell: -1,
     freeze: 0, spawnIn: 0.4, eventIn: between(20, 30), chatIn: 1, nextId: 1, recent: [], maxed: false,
-    chainIn: 0, prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
+    prompts: newPrompts(s), wasFiring: false, press: 0, bloom: 0, climb: 0, emergency: 0,
     respawns: [], brains: new WeakMap(),
   });
   return s;
@@ -199,7 +195,13 @@ function director(s: GameState, h: Hidden, dt: number): void {
   } else {
     h.spawnIn = Math.max(COMBAT.spawnFloor, COMBAT.spawnEvery - COMBAT.spawnFaster * (s.level - 1)) / spawnRate;
   }
-  for (let i = 0; i < wanted && s.enemies.length < aliveCap(s); i++) spawn(s, h);
+  const danger = hasPower(s, 'dangerous');
+  if (danger) {
+    h.spawnIn *= 0.65;
+    wanted += 2;
+  }
+  const cap = Math.min(HARD_CAP, aliveCap(s) + (danger ? 5 : 0));
+  for (let i = 0; i < wanted && s.enemies.length < cap; i++) spawn(s, h);
 }
 
 // ---------- purging ----------
@@ -312,7 +314,7 @@ function fireRay(s: GameState, h: Hidden, yaw: number, pitch: number): void {
   for (const { e, t, head } of sudo ? hits : hits.slice(0, 1 + w.pierce)) {
     const [near, far] = w.falloff;
     const falloff = 1 - 0.75 * clamp((t - near) / (far - near), 0, 1);
-    e.hp -= sudo ? 9999 : w.damage * falloff * (head ? w.crit : 1);
+    e.hp -= sudo ? 9999 : w.damage * (hasPower(s, 'dangerous') ? 1.65 : 1) * falloff * (head ? w.crit : 1);
     e.hurt = 0.12;
     const b = brain(h, e);
     const push = w.knockback / (e.kind === 'opus' ? 3 : 1) / Math.sqrt(w.pellets);
@@ -329,7 +331,7 @@ function shoot(s: GameState, h: Hidden): void {
   const w = WEAPONS[s.weapon], p = s.player;
   const danger = hasPower(s, 'dangerous');
   if (!danger) s.arsenal[s.weapon]!.mag--;
-  s.shotCooldown = danger ? DANGER_SHOT_DELAY : w.delay * (hasPower(s, 'fastmode') ? 0.55 : 1);
+  s.shotCooldown = w.delay * (danger ? 0.5 : hasPower(s, 'fastmode') ? 0.55 : 1);
   s.recoil = w.kick;
   s.flash = 0.06;
   s.sfx.push(`fire-${s.weapon}`);
@@ -743,20 +745,6 @@ function ageEffects(s: GameState, dt: number): void {
   if (s.surge && (s.surge.age += dt) > 1.5) s.surge = null;
 }
 
-/** Purges one nearby visible enemy at a time, so it reads as a chain reaction. */
-function chainReaction(s: GameState, h: Hidden, dt: number): void {
-  h.chainIn = Math.max(0, h.chainIn - dt);
-  if (h.chainIn > 0 || !hasPower(s, 'dangerous')) return;
-  const p = s.player;
-  const distance = (e: Enemy) => Math.hypot(e.x - p.x, e.y - p.y);
-  const [next] = s.enemies
-    .filter((e) => distance(e) <= DANGER_REACH && clearPath(s.map, p.x, p.y, e.x, e.y))
-    .sort((a, b) => distance(a) - distance(b));
-  if (!next) return;
-  purge(s, h, next);
-  h.chainIn = DANGER_CHAIN_DELAY;
-}
-
 function randomEvent(s: GameState, h: Hidden): void {
   const event = pick(EVENTS);
   announce(s, event.text);
@@ -821,7 +809,6 @@ export function update(s: GameState, input: Input, dt: number): void {
     s.multiplier = Math.max(1, s.multiplier - 1);
     s.comboTime = s.multiplier > 1 ? COMBO_DECAY_TIME : 0;
   }
-  chainReaction(s, h, dt);
 
   director(s, h, dt);
   h.freeze = Math.max(0, h.freeze - dt);
