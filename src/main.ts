@@ -1,0 +1,375 @@
+import type { GameState, Input, ModeKind } from './types.ts';
+import { activatePower, newGame, update } from './game.ts';
+import { normalizeSeed, randomSeed } from './map.ts';
+import { MODE_ORDER, MODES } from './config.ts';
+import { present, renderWorld, resizeRenderer } from './render.ts';
+import { drawDeath, drawHud, drawMenu, drawPage, type Button, type Item } from './screens.ts';
+import { loadSprites } from './sprites.ts';
+import { musicStatus, play, setMood, setVolumes, unlockAudio } from './audio.ts';
+import { makeCanvas } from './text.ts';
+
+const MOUSE_SENS = 0.0023, KEY_TURN = 2.7, TOUCH_LOOK = 0.007;
+
+const screen = document.querySelector<HTMLCanvasElement>('#screen')!;
+const out = screen.getContext('2d')!;
+const [buffer, g] = makeCanvas(480, 270);
+
+type Page = 'main' | 'seed' | 'settings' | 'controls' | 'credits';
+let mode: 'menu' | 'play' | 'pause' | 'dead' = 'menu';
+let page: Page = 'main';
+let selected = 0;
+let state: GameState | null = null;
+let buttons: Button[] = [];
+let diedAt = 0;
+let isBest = false;
+let resumedAt = 0;
+
+// Settings survive reloads; storage may be blocked, in which case defaults are fine.
+const settings = {
+  reduced: matchMedia('(prefers-reduced-motion: reduce)').matches,
+  sfx: 1, music: 0.7, sens: 1,
+  mode: 'acceptEdits' as ModeKind,
+  seed: '', // empty = a new random map every run
+};
+let best: Partial<Record<ModeKind, number>> = {};
+try {
+  Object.assign(settings, JSON.parse(localStorage.getItem('perish-settings') ?? '{}'));
+  best = JSON.parse(localStorage.getItem('perish-best-modes') ?? '{}');
+} catch { /* defaults */ }
+if (!(settings.mode in MODES)) settings.mode = 'acceptEdits';
+function save(): void {
+  try {
+    localStorage.setItem('perish-settings', JSON.stringify(settings));
+    localStorage.setItem('perish-best-modes', JSON.stringify(best));
+  } catch { /* not persisted */ }
+}
+
+function resize(): void {
+  const aspect = innerWidth / innerHeight;
+  // 270 lines tall on landscape, at least 360 columns wide on portrait.
+  const W = Math.min(1080, Math.max(360, Math.round(270 * aspect)));
+  const H = Math.round(W / aspect);
+  for (const c of [screen, buffer]) { c.width = W; c.height = H; }
+  g.imageSmoothingEnabled = out.imageSmoothingEnabled = false;
+  resizeRenderer(W, H);
+}
+addEventListener('resize', resize);
+
+// ---------- game flow ----------
+function lockPointer(retry = true): void {
+  // Right after Esc, browsers refuse to lock again for about a second. Play on unlocked and retry once.
+  const failed = () => {
+    if (retry) setTimeout(() => { if (mode === 'play' && !document.pointerLockElement) lockPointer(false); }, 1300);
+  };
+  (screen.requestPointerLock() as Promise<void> | undefined)?.catch(failed);
+}
+
+function begin(seed: string): void {
+  state = newGame({ mode: settings.mode, seed, reduced: settings.reduced });
+  setMood('stop'); // so the next frame fades the track in from the top
+  resume();
+}
+const newRun = () => begin(settings.seed || randomSeed());
+
+function resume(): void {
+  clearInput();
+  mode = 'play';
+  page = 'main';
+  resumedAt = performance.now(); // the click that started the run is not a shot
+  if (performance.now() > touchedAt + 1000) lockPointer();
+}
+
+function toMenu(): void {
+  mode = 'menu';
+  state = null;
+  open('main');
+  document.exitPointerLock();
+}
+
+function pause(): void {
+  if (mode !== 'play') return;
+  mode = 'pause';
+  open('main');
+  clearInput();
+  if (document.pointerLockElement) document.exitPointerLock();
+}
+
+function open(p: Page): void {
+  page = p;
+  selected = 0;
+}
+
+// ---------- menus ----------
+const step = (v: number, dir: number, by: number, lo: number, hi: number) =>
+  Math.round(Math.max(lo, Math.min(hi, v + dir * by)) * 100) / 100;
+const percent = (v: number) => (v ? `${Math.round(v * 100)}%` : 'OFF');
+
+function items(): Item[] {
+  const back: Item = { label: 'BACK', act: () => { save(); open('main'); } };
+  const settingsItem: Item = { label: 'SETTINGS', act: () => open('settings') };
+  const controls: Item = { label: 'CONTROLS', act: () => open('controls') };
+  const quit: Item = { label: 'QUIT TO MENU [E]', act: toMenu };
+  if (page === 'settings') {
+    const volumes = () => { setVolumes(settings.sfx, settings.music); play(['pickup']); };
+    return [
+      { label: musicStatus() === 'missing' ? 'MUSIC: NO FILE' : `MUSIC: ${percent(settings.music)}`, adjust: (d) => { settings.music = step(settings.music, d, 0.1, 0, 1); volumes(); } },
+      { label: `SOUND: ${percent(settings.sfx)}`, adjust: (d) => { settings.sfx = step(settings.sfx, d, 0.1, 0, 1); volumes(); } },
+      { label: `MOUSE SPEED: ${percent(settings.sens)}`, adjust: (d) => { settings.sens = step(settings.sens, d, 0.1, 0.2, 3); } },
+      { label: `EFFECTS: ${settings.reduced ? 'REDUCED' : 'FULL'}`, adjust: () => {
+        settings.reduced = !settings.reduced;
+        if (state) state.reduced = settings.reduced;
+      } },
+      back,
+    ];
+  }
+  if (page !== 'main') return [back];
+  if (mode === 'pause') {
+    return [{ label: 'PROCEED', act: resume }, { label: 'RESTART THIS MAP', act: () => begin(state!.map.seed) }, settingsItem, controls, quit];
+  }
+  if (mode === 'dead') {
+    return [
+      { label: settings.seed ? 'RETRY' : 'RETRY (NEW MAP)', act: newRun },
+      { label: 'RETRY THIS MAP', act: () => begin(state!.map.seed) },
+      quit,
+    ];
+  }
+  return [
+    { label: '[ RUN KILL_SUBAGENT.exe ]', act: newRun },
+    { label: `MODE: ${MODES[settings.mode].label}`, adjust: (d) => {
+      const n = MODE_ORDER.length;
+      settings.mode = MODE_ORDER[(MODE_ORDER.indexOf(settings.mode) + d + n) % n];
+      save();
+    } },
+    { label: `SEED: ${settings.seed || 'RANDOM'}`, act: () => open('seed') },
+    settingsItem,
+    controls,
+    { label: 'CREDITS', act: () => open('credits') },
+  ];
+}
+
+const PAGES: Record<Exclude<Page, 'main'>, () => [string, string[]]> = {
+  seed: () => ['CUSTOM SEED', ['same seed = same map. type or paste one.', 'letters, numbers and dashes. empty = random', '', `> ${settings.seed}_`]],
+  settings: () => ['SETTINGS', ['up / down to pick, left / right to change']],
+  controls: () => ['CONTROLS', [
+    'WASD move • MOUSE look • CLICK fire', 'SPACE jump • SHIFT or C slide • R reload', 'WHEEL or Q swap weapon • 1-5 pick weapon',
+    '1-3 answer an approval prompt', 'ESC or P pause • M mute', '',
+    'BUNNY HOP: tap SPACE as u land, hold A or D', 'and turn the mouse the same way', '',
+    'touch: left - move, right - look + fire', 'second finger - jump, tap top - pause',
+  ]],
+  credits: () => ['CREDITS', [
+    'a game about u vs ur own subagents', '', 'renderer, menus, noise: opus', 'violence: sonnet', 'whining: haiku and user-chan',
+    'maps and hopping: gpt', '', 'music (bring ur own file):', 'xi - FREEDOM DiVE', '', 'no subagents were asked for permission',
+  ]],
+};
+
+function activate(i: number, dir = 1): void {
+  const it = items()[i];
+  if (!it || (mode === 'dead' && performance.now() - diedAt < 700)) return; // ignore panic-clicks right after dying
+  selected = i;
+  play(['switch']);
+  if (it.act) it.act();
+  else it.adjust!(dir);
+  if (page === 'settings') save();
+}
+
+function menuKey(e: KeyboardEvent): void {
+  const list = items(), n = list.length;
+  if (page === 'seed') {
+    if (e.code === 'Backspace') settings.seed = settings.seed.slice(0, -1);
+    else if (e.key.length === 1) settings.seed = normalizeSeed(settings.seed + e.key);
+  }
+  if (e.code === 'ArrowUp' || (e.code === 'KeyW' && page !== 'seed')) selected = (selected + n - 1) % n;
+  else if (e.code === 'ArrowDown' || (e.code === 'KeyS' && page !== 'seed')) selected = (selected + 1) % n;
+  else if (e.code === 'ArrowLeft' && list[selected].adjust) activate(selected, -1);
+  else if (e.code === 'ArrowRight' && list[selected].adjust) activate(selected, 1);
+  else if (e.repeat) return;
+  else if (e.code === 'Enter' || (e.code === 'Space' && page !== 'seed')) activate(selected);
+  else if (e.code === 'Escape' && page !== 'main') { save(); open('main'); }
+  else if (e.code === 'KeyE' && mode !== 'menu' && page === 'main') toMenu();
+}
+
+// ---------- input ----------
+const keys = new Set<string>();
+let mouseTurn = 0, mousePitch = 0, mouseFire = false;
+let tapped = false; // a click shorter than one frame still fires
+let hopped = false, reload = false, digit = 0, cycle = 0; // one-frame presses
+let wheelAt = 0;
+let stick: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
+let look: { id: number; x: number; y: number } | null = null;
+let touchedAt = -Infinity; // touches also emit fake mouse events
+
+function clearInput(): void {
+  keys.clear();
+  mouseTurn = mousePitch = digit = cycle = 0;
+  mouseFire = tapped = hopped = reload = false;
+  stick = look = null;
+}
+
+function toggleMute(): void {
+  const on = settings.sfx > 0 || settings.music > 0;
+  settings.sfx = on ? 0 : 1;
+  settings.music = on ? 0 : 0.7;
+  setVolumes(settings.sfx, settings.music);
+  save();
+}
+
+addEventListener('keydown', (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey) return;
+  if (/^(Arrow|Space|Tab|Backspace)/.test(e.code)) e.preventDefault();
+  unlockAudio();
+  if (e.code === 'KeyM' && !e.repeat && page !== 'seed') return toggleMute();
+  if (mode !== 'play') return menuKey(e);
+  if (e.code === 'Escape' || e.code === 'KeyP') return pause();
+  keys.add(e.code); // repeats too, so keys held through a resume keep working
+  if (e.repeat) return;
+  if (e.code === 'Space') hopped = true;
+  else if (e.code === 'KeyR') reload = true;
+  else if (e.code === 'KeyQ') cycle = 1;
+  else if (/^(Digit|Numpad)[1-5]$/.test(e.code)) digit = Number(e.code.slice(-1));
+  else if (import.meta.env.DEV && e.code === 'F9') activatePower(state!, 'dangerous'); // debug only
+});
+addEventListener('keyup', (e) => keys.delete(e.code));
+addEventListener('paste', (e) => {
+  if (mode === 'menu' && page === 'seed') settings.seed = normalizeSeed(e.clipboardData?.getData('text') ?? '');
+});
+addEventListener('blur', () => { pause(); clearInput(); });
+document.addEventListener('visibilitychange', () => { if (document.hidden) pause(); });
+document.addEventListener('pointerlockchange', () => { if (!document.pointerLockElement) pause(); });
+addEventListener('contextmenu', (e) => e.preventDefault());
+addEventListener('wheel', (e) => {
+  if (mode !== 'play' || performance.now() < wheelAt + 90 || !e.deltaY) return; // one notch, one weapon
+  wheelAt = performance.now();
+  cycle = Math.sign(e.deltaY);
+});
+
+const hit = (e: PointerEvent) => {
+  const x = (e.clientX / innerWidth) * screen.width, y = (e.clientY / innerHeight) * screen.height;
+  return buttons.find((q) => x >= q.x && x < q.x + q.w && y >= q.y && y < q.y + q.h);
+};
+
+screen.addEventListener('pointerdown', (e) => {
+  const touch = e.pointerType === 'touch';
+  if (touch) touchedAt = performance.now();
+  unlockAudio();
+  if (mode !== 'play') {
+    const b = e.button === 0 ? hit(e) : undefined;
+    // Clicking the left arrow of a "< value >" row steps backwards.
+    if (b) activate(b.id, (e.clientX / innerWidth) * screen.width < b.x + b.w * 0.4 ? -1 : 1);
+    return;
+  }
+  if (!touch) {
+    if (!document.pointerLockElement) lockPointer(false);
+    return;
+  }
+  const answer = hit(e);
+  if (answer) digit = answer.id;
+  else if (e.clientY < innerHeight * 0.07) pause();
+  else if (e.clientX < innerWidth / 2 && !stick) stick = { id: e.pointerId, x: e.clientX, y: e.clientY, dx: 0, dy: 0 };
+  else if (e.clientX >= innerWidth / 2 && !look) { look = { id: e.pointerId, x: e.clientX, y: e.clientY }; tapped = true; }
+  else hopped = true;
+});
+// Mouse events, because pointerdown/up only report the first and last of several held buttons.
+addEventListener('mousedown', (e) => {
+  if (mode === 'play' && e.button === 0 && performance.now() > Math.max(touchedAt + 1000, resumedAt + 100)) mouseFire = tapped = true;
+});
+addEventListener('mouseup', (e) => { if (e.button === 0) mouseFire = false; });
+addEventListener('pointermove', (e) => {
+  if (mode !== 'play') {
+    const b = hit(e);
+    if (b && e.pointerType !== 'touch') selected = b.id;
+    return;
+  }
+  if (e.pointerType !== 'touch') {
+    mouseTurn += e.movementX * MOUSE_SENS * settings.sens;
+    mousePitch -= e.movementY * MOUSE_SENS * settings.sens;
+  } else if (stick?.id === e.pointerId) {
+    const limit = (v: number) => Math.max(-1, Math.min(1, v / 45));
+    stick.dx = limit(e.clientX - stick.x);
+    stick.dy = limit(e.clientY - stick.y);
+  } else if (look?.id === e.pointerId) {
+    mouseTurn += (e.clientX - look.x) * TOUCH_LOOK * settings.sens;
+    mousePitch -= (e.clientY - look.y) * TOUCH_LOOK * settings.sens;
+    look.x = e.clientX;
+    look.y = e.clientY;
+  }
+});
+for (const type of ['pointerup', 'pointercancel'] as const) {
+  addEventListener(type, (e) => {
+    if (stick?.id === e.pointerId) stick = null;
+    else if (look?.id === e.pointerId) look = null;
+  });
+}
+
+function readInput(dt: number): Input {
+  const axis = (plus: string, minus: string) => Number(keys.has(plus)) - Number(keys.has(minus));
+  const input: Input = {
+    forward: stick ? -stick.dy : axis('KeyW', 'KeyS'),
+    strafe: stick ? stick.dx : axis('KeyD', 'KeyA'),
+    turn: mouseTurn + axis('ArrowRight', 'ArrowLeft') * KEY_TURN * dt,
+    pitch: mousePitch + axis('ArrowUp', 'ArrowDown') * KEY_TURN * 0.6 * dt,
+    fire: tapped || mouseFire || keys.has('KeyF') || look !== null,
+    jump: hopped || keys.has('Space'),
+    slide: keys.has('ShiftLeft') || keys.has('ShiftRight') || keys.has('KeyC'),
+    reload, cycle, digit,
+  };
+  mouseTurn = mousePitch = digit = cycle = 0;
+  tapped = hopped = reload = false;
+  return input;
+}
+
+// ---------- loop ----------
+let last = performance.now();
+function tick(now: number): void {
+  requestAnimationFrame(tick);
+  const dt = Math.min(0.05, Math.max(0, (now - last) / 1000)), t = now / 1000;
+  last = now;
+
+  if (state && (mode === 'play' || mode === 'dead')) {
+    update(state, readInput(dt), dt);
+    play(state.sfx);
+    state.sfx.length = 0;
+    if (state.over && mode === 'play') {
+      mode = 'dead';
+      open('main');
+      diedAt = now;
+      isBest = state.score > (best[state.mode] ?? 0);
+      if (isBest) { best[state.mode] = state.score; save(); }
+      document.exitPointerLock(); // cursor back for the buttons
+    }
+  }
+  setMood(!state ? 'stop' : mode === 'pause' ? 'pause' : mode === 'dead' ? 'dead'
+    : state.powers.some((p) => p.kind === 'dangerous') ? 'danger' : 'play');
+
+  const calm = settings.reduced;
+  if (state) renderWorld(g, state);
+  if (state && mode === 'play') buttons = drawHud(g, state);
+  else if (page !== 'main') {
+    const [title, lines] = PAGES[page]();
+    buttons = drawPage(g, t, calm, title, lines, items(), selected, state !== null);
+  } else if (state && mode === 'pause') {
+    buttons = drawPage(g, t, calm, 'WORKFLOW PAUSED', [
+      'the subagents are waiting for approval', '', `${MODES[state.mode].label} • SEED ${state.map.seed}`,
+    ], items(), selected, true);
+  } else if (state) buttons = drawDeath(g, t, calm, state, best[state.mode] ?? 0, isBest, items(), selected);
+  else {
+    const top = best[settings.mode];
+    buttons = drawMenu(g, t, calm, items(), selected, [MODES[settings.mode].blurb, top ? `BEST ${top}` : 'PURGE SUBAGENTS TO BOOST YOUR SPEED!']);
+  }
+  present(out, buffer, calm);
+}
+
+resize();
+loadSprites();
+setVolumes(settings.sfx, settings.music);
+screen.focus();
+requestAnimationFrame(tick);
+
+// Poke at the running game from the dev console: perish.power('dangerous')
+if (import.meta.env.DEV) {
+  Object.assign(window, { perish: {
+    get state() { return state; },
+    get mode() { return mode; },
+    get page() { return page; },
+    power: (kind: Parameters<typeof activatePower>[1]) => state && activatePower(state, kind),
+  } });
+}

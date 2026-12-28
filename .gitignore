@@ -1,0 +1,8 @@
+node_modules
+dist
+# Locally supplied, copyrighted: never commit or ship
+music/*
+!music/README.md
+
+# Local visual references
+/references/
